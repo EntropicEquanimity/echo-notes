@@ -16,6 +16,7 @@ class TranscriptSegment(BaseModel):
     source: str  # "system" | "mic" | "file"
     speaker: str  # "System Audio" | "You" | custom
     text: str
+    lang: str = ""
 
 
 class MeetingRecord(BaseModel):

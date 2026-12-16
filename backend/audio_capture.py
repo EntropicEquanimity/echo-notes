@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import math
 import queue
 import threading
 import time
@@ -12,11 +11,12 @@ from pathlib import Path
 from typing import Callable, Optional
 
 import numpy as np
-from scipy.signal import resample_poly
 
 logger = logging.getLogger("echo_notes.audio")
 
 TARGET_SAMPLE_RATE = 16000
+QUIET_SEARCH_SECONDS = 4.0  # how far back a too-long chunk may be cut
+WAV_GAP_TOLERANCE = 0.2  # callback jitter below this is not treated as a gap
 
 
 @dataclass
@@ -108,20 +108,65 @@ def list_audio_devices() -> dict:
     }
 
 
-def _to_mono_16k(pcm_bytes: bytes, channels: int, sample_rate: int) -> np.ndarray:
-    """Convert raw int16 PCM bytes to float32 16kHz mono."""
-    samples = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
-    if channels > 1:
-        # Truncate to exact multiple of channels
-        usable = (samples.size // channels) * channels
-        samples = samples[:usable].reshape(-1, channels).mean(axis=1)
-    if sample_rate == TARGET_SAMPLE_RATE or samples.size == 0:
-        return samples
-    g = math.gcd(TARGET_SAMPLE_RATE, sample_rate)
-    up = TARGET_SAMPLE_RATE // g
-    down = sample_rate // g
-    resampled = resample_poly(samples, up, down).astype(np.float32)
-    return resampled
+class StreamResampler:
+    """Int16 PCM to float32 16kHz mono for one stream, keeping filter state between packets."""
+
+    def __init__(self, channels: int, sample_rate: int) -> None:
+        import av
+
+        self.channels = max(1, channels)
+        self.sample_rate = sample_rate
+        self._resampler = av.AudioResampler(format="flt", layout="mono", rate=TARGET_SAMPLE_RATE)
+
+    def push(self, pcm: bytes) -> np.ndarray:
+        import av
+
+        samples = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+        if self.channels > 1:
+            # Truncate to exact multiple of channels
+            usable = (samples.size // self.channels) * self.channels
+            samples = samples[:usable].reshape(-1, self.channels).mean(axis=1)
+        if samples.size == 0:
+            return np.zeros(0, dtype=np.float32)
+
+        frame = av.AudioFrame.from_ndarray(samples.reshape(1, -1), format="flt", layout="mono")
+        frame.sample_rate = self.sample_rate
+        out = [f.to_ndarray().reshape(-1) for f in self._resampler.resample(frame)]
+        if not out:
+            return np.zeros(0, dtype=np.float32)
+        return np.concatenate(out).astype(np.float32)
+
+
+class AlignedWavWriter:
+    """16kHz mono WAV whose sample positions match meeting time."""
+
+    def __init__(self, path: Path) -> None:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._wav = wave.open(str(path), "wb")
+        self._wav.setnchannels(1)
+        self._wav.setsampwidth(2)
+        self._wav.setframerate(TARGET_SAMPLE_RATE)
+        self._written = 0
+
+    def write(self, samples_16k: np.ndarray, elapsed: float) -> None:
+        """Append a packet that ends at `elapsed` meeting seconds, padding any gap with silence."""
+        if samples_16k.size == 0:
+            return
+        gap = int(round(elapsed * TARGET_SAMPLE_RATE)) - samples_16k.size - self._written
+        if gap > int(WAV_GAP_TOLERANCE * TARGET_SAMPLE_RATE):
+            # WASAPI loopback sends no packets while nothing is playing
+            while gap > 0:
+                step = min(gap, TARGET_SAMPLE_RATE)
+                self._wav.writeframes(bytes(step * 2))
+                self._written += step
+                gap -= step
+        int16_data = np.clip(samples_16k * 32767.0, -32768, 32767).astype(np.int16)
+        self._wav.writeframes(int16_data.tobytes())
+        self._written += samples_16k.size
+
+    def close(self) -> None:
+        self._wav.close()
 
 
 class _StreamChunker:
@@ -182,7 +227,7 @@ class _StreamChunker:
 
         # Max duration safeguard for continuous speech
         if self._in_speech and (self._speech_samples / TARGET_SAMPLE_RATE) >= self.max_chunk_duration:
-            return self._flush()
+            return self._split_at_quiet_point()
 
         return None
 
@@ -204,6 +249,29 @@ class _StreamChunker:
         self._reset()
         return None
 
+    def _split_at_quiet_point(self) -> Optional[AudioChunk]:
+        """Cut at the quietest 100ms of the last few seconds; the rest starts the next chunk."""
+        audio = np.concatenate(self._speech_frames)
+        frame = TARGET_SAMPLE_RATE // 10
+        first = max(audio.size - int(QUIET_SEARCH_SECONDS * TARGET_SAMPLE_RATE), audio.size // 2)
+        starts = range(first, audio.size - frame + 1, frame)
+        if not starts:
+            return self._flush()
+        quietest = min(starts, key=lambda i: float(np.mean(audio[i : i + frame] ** 2)))
+        cut = quietest + frame // 2
+
+        ts = self._speech_start_ts
+        self._speech_frames = [audio[cut:]]
+        self._speech_samples = audio.size - cut
+        self._speech_start_ts = ts + cut / TARGET_SAMPLE_RATE
+        self._pre_roll.clear()
+        return AudioChunk(
+            source=self.source,
+            speaker=self.speaker,
+            timestamp=round(ts, 2),
+            audio=audio[:cut],
+        )
+
     def _flush(self) -> Optional[AudioChunk]:
         if not self._speech_frames:
             self._reset()
@@ -224,6 +292,7 @@ class _StreamChunker:
         self._speech_frames = []
         self._speech_samples = 0
         self._in_speech = False
+        self._pre_roll.clear()
 
 
 class DualAudioCapture:
@@ -240,7 +309,7 @@ class DualAudioCapture:
         max_chunk_duration: float,
         on_chunk: Callable[[AudioChunk], None],
         on_levels: Callable[[float, float, float], None],
-        wav_output_path: Optional[Path] = None,
+        audio_paths: Optional[dict[str, Path]] = None,  # keys "system", "mic"
     ) -> None:
         self.capture_system = capture_system
         self.capture_mic = capture_mic
@@ -248,7 +317,7 @@ class DualAudioCapture:
         self.mic_device_index = mic_device_index
         self.on_chunk = on_chunk
         self.on_levels = on_levels
-        self.wav_output_path = wav_output_path
+        self.audio_paths = audio_paths or {}
 
         self._sys_chunker = _StreamChunker(
             "system", "System Audio", vad_threshold, silence_duration, max_chunk_duration
@@ -257,7 +326,7 @@ class DualAudioCapture:
             "mic", "You", vad_threshold * 1.15, silence_duration, max_chunk_duration
         )
 
-        self._raw_queue: queue.Queue[tuple[str, bytes, int, int, float]] = queue.Queue(maxsize=400)
+        self._raw_queue: queue.Queue[tuple[str, bytes, float]] = queue.Queue(maxsize=400)
         self._stop_event = threading.Event()
         self._paused = False
         self._started_wall: float = 0.0
@@ -267,7 +336,8 @@ class DualAudioCapture:
         self._pa = None
         self._streams: list = []
         self._worker_thread: Optional[threading.Thread] = None
-        self._wav_file: Optional[wave.Wave_write] = None
+        self._resamplers: dict[str, StreamResampler] = {}
+        self._writers: dict[str, AlignedWavWriter] = {}
         self.active_sources: list[str] = []
         self.warnings: list[str] = []
 
@@ -291,14 +361,6 @@ class DualAudioCapture:
         self._pa = pyaudio.PyAudio()
         self._started_wall = time.monotonic()
         self._stop_event.clear()
-
-        if self.wav_output_path is not None:
-            self.wav_output_path.parent.mkdir(parents=True, exist_ok=True)
-            wf = wave.open(str(self.wav_output_path), "wb")
-            wf.setnchannels(1)
-            wf.setsampwidth(2)
-            wf.setframerate(TARGET_SAMPLE_RATE)
-            self._wav_file = wf
 
         if self.capture_system:
             try:
@@ -336,6 +398,17 @@ class DualAudioCapture:
                 "Could not open any audio device. " + " | ".join(self.warnings)
             )
 
+        for source in self.active_sources:
+            path = self.audio_paths.get(source)
+            if path is None:
+                continue
+            try:
+                self._writers[source] = AlignedWavWriter(path)
+            except Exception as exc:
+                msg = f"Audio will not be saved for {source}: {exc}"
+                logger.warning(msg)
+                self.warnings.append(msg)
+
         self._worker_thread = threading.Thread(
             target=self._process_loop, name="audio-processor", daemon=True
         )
@@ -348,12 +421,12 @@ class DualAudioCapture:
         sample_rate = int(dev["defaultSampleRate"])
         frames_per_buffer = max(512, int(sample_rate * 0.1))  # ~100ms callbacks
 
+        self._resamplers[source] = StreamResampler(channels, sample_rate)
+
         def _cb(in_data, frame_count, time_info, status_flags):
             if not self._paused and not self._stop_event.is_set() and in_data:
                 try:
-                    self._raw_queue.put_nowait(
-                        (source, in_data, channels, sample_rate, self.elapsed_seconds)
-                    )
+                    self._raw_queue.put_nowait((source, in_data, self.elapsed_seconds))
                 except queue.Full:
                     pass
             return (None, pyaudio.paContinue)
@@ -398,12 +471,12 @@ class DualAudioCapture:
                 except Exception:
                     logger.exception("Error emitting final audio chunk")
 
-        if self._wav_file is not None:
+        for writer in self._writers.values():
             try:
-                self._wav_file.close()
+                writer.close()
             except Exception:
-                pass
-            self._wav_file = None
+                logger.exception("Error closing saved audio")
+        self._writers.clear()
 
         return round(final_duration, 1)
 
@@ -426,17 +499,18 @@ class DualAudioCapture:
 
     def _process_loop(self) -> None:
         last_level_emit = 0.0
-        while not self._stop_event.is_set():
+        # Packets still queued at stop are processed, so the end is not lost
+        while not self._stop_event.is_set() or not self._raw_queue.empty():
             try:
-                source, pcm_bytes, channels, sr, elapsed = self._raw_queue.get(timeout=0.08)
-                samples_16k = _to_mono_16k(pcm_bytes, channels, sr)
+                source, pcm_bytes, elapsed = self._raw_queue.get(timeout=0.08)
+                samples_16k = self._resamplers[source].push(pcm_bytes)
 
-                if self._wav_file is not None and samples_16k.size > 0:
+                writer = self._writers.get(source)
+                if writer is not None:
                     try:
-                        int16_data = np.clip(samples_16k * 32767.0, -32768, 32767).astype(np.int16)
-                        self._wav_file.writeframes(int16_data.tobytes())
+                        writer.write(samples_16k, elapsed)
                     except Exception:
-                        pass
+                        logger.exception("Could not save %s audio", source)
 
                 chunker = self._sys_chunker if source == "system" else self._mic_chunker
                 chunk = chunker.push_audio(samples_16k, elapsed)

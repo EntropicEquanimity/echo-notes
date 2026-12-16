@@ -27,7 +27,11 @@ from .storage import (
     generate_meeting_id,
 )
 from .summarizer import NOTE_TEMPLATES, OllamaSummarizer
-from .transcriber import AVAILABLE_WHISPER_MODELS, WhisperTranscriber
+from .transcriber import (
+    AVAILABLE_WHISPER_MODELS,
+    WhisperTranscriber,
+    allowed_languages,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -132,11 +136,14 @@ class AppState:
                 self.broadcast_threadsafe(
                     {"type": "transcribing", "pending": self.pending_chunks}
                 )
-                text = self.transcriber.transcribe_chunk(
+                text, lang = self.transcriber.transcribe_block(
                     chunk.audio,
+                    allowed=allowed_languages(
+                        self.settings.whisper_language, self.settings.spoken_languages
+                    ),
+                    script=self.settings.chinese_script,
                     model_name=self.settings.whisper_model,
                     device_pref=self.settings.whisper_device,
-                    language=self.settings.whisper_language,
                 )
                 if text and self.current_meeting is not None:
                     seg = TranscriptSegment(
@@ -144,6 +151,7 @@ class AppState:
                         source=chunk.source,
                         speaker=chunk.speaker,
                         text=text,
+                        lang=lang,
                     )
                     self.current_meeting.transcript.append(seg)
                     self.current_meeting.transcript.sort(key=lambda s: s.timestamp)
@@ -295,9 +303,12 @@ async def start_recording(req: RecordingStartRequest):
     title = req.title.strip() or f"Meeting — {now.strftime('%b %d, %I:%M %p')}"
     template = req.template or state.settings.default_template
 
-    wav_path: Optional[Path] = None
+    audio_paths: Optional[dict[str, Path]] = None
     if state.settings.save_audio:
-        wav_path = Path(state.settings.notes_dir) / "audio" / f"{meeting_id}.wav"
+        audio_dir = Path(state.settings.notes_dir) / "audio"
+        audio_paths = {
+            source: audio_dir / f"{meeting_id}-{source}.wav" for source in ("system", "mic")
+        }
 
     state.current_meeting = MeetingRecord(
         id=meeting_id,
@@ -308,7 +319,6 @@ async def start_recording(req: RecordingStartRequest):
         model=state.settings.ollama_model,
         whisper_model=state.settings.whisper_model,
         sources=[],
-        audio_file=str(wav_path) if wav_path else None,
     )
 
     # Clear queue and start transcriber worker thread
@@ -351,7 +361,7 @@ async def start_recording(req: RecordingStartRequest):
         max_chunk_duration=state.settings.max_chunk_duration,
         on_chunk=_on_chunk,
         on_levels=_on_levels,
-        wav_output_path=wav_path,
+        audio_paths=audio_paths,
     )
     try:
         capture.start()
@@ -364,6 +374,8 @@ async def start_recording(req: RecordingStartRequest):
     state.is_recording = True
     state.recording_warnings = list(capture.warnings)
     state.current_meeting.sources = list(capture.active_sources)
+    if audio_paths:
+        state.current_meeting.audio_file = str(audio_paths[capture.active_sources[0]])
 
     await state.broadcast(
         {
@@ -588,6 +600,8 @@ async def import_audio_file(file: UploadFile = File(...), template: str = "meeti
             state.settings.whisper_model,
             state.settings.whisper_device,
             state.settings.whisper_language,
+            allowed=state.settings.spoken_languages,
+            script=state.settings.chinese_script,
         )
     finally:
         if not state.is_recording:
