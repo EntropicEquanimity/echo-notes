@@ -83,6 +83,15 @@ def test_websocket_origin_rejected(api, headers):
     assert not api.state.ws_clients
 
 
+def test_page_is_never_served_from_a_stale_cache(api):
+    response = api.get("/")
+
+    assert response.headers["cache-control"] == "no-store"
+    for name in ("styles.css", "speakers.js", "share.js", "app.js"):
+        assert f"/static/{name}?v=" in response.text
+        assert f'/static/{name}"' not in response.text
+
+
 def test_no_cors_headers(api):
     response = api.options(
         "/api/settings",

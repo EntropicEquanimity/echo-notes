@@ -14,6 +14,7 @@ from pathlib import Path
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("ECHO_NOTES_PORT", "8765"))
 URL = f"http://{HOST}:{PORT}"
+WINDOW_URL = f"{URL}/?v=2"  # skips the page that older versions left in the browser cache
 PROJECT_ROOT = Path(__file__).resolve().parent
 
 
@@ -60,7 +61,7 @@ def _open_window_when_ready() -> None:
         try:
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             subprocess.Popen(
-                [browser, f"--app={URL}", "--window-size=1280,820"],
+                [browser, f"--app={WINDOW_URL}", "--window-size=1280,820"],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 creationflags=creationflags,
@@ -68,7 +69,7 @@ def _open_window_when_ready() -> None:
             return
         except Exception:
             pass
-    webbrowser.open(URL)
+    webbrowser.open(WINDOW_URL)
 
 
 def main() -> None:

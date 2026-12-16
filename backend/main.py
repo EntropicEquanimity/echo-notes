@@ -19,7 +19,7 @@ from urllib.parse import quote
 
 import httpx
 from fastapi import FastAPI, File, HTTPException, UploadFile, WebSocket
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -444,7 +444,13 @@ async def on_shutdown() -> None:
 
 @app.get("/")
 async def serve_index():
-    return FileResponse(FRONTEND_DIR / "index.html")
+    # Each script and style address carries the file's change time, so the
+    # window never runs a copy the browser saved before an update.
+    html = (FRONTEND_DIR / "index.html").read_text(encoding="utf-8")
+    for asset in FRONTEND_DIR.iterdir():
+        stamped = f'/static/{asset.name}?v={asset.stat().st_mtime_ns}"'
+        html = html.replace(f'/static/{asset.name}"', stamped)
+    return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
 
 app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
