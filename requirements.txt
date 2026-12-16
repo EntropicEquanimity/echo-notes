@@ -11,3 +11,7 @@ pyyaml
 python-multipart
 nvidia-cublas-cu12
 nvidia-cudnn-cu12
+sherpa-onnx==2.0.4
+opencc-python-reimplemented
+python-docx
+fpdf2
