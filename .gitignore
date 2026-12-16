@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+.pytest_cache/
+config.json
+*.log
+*.wav
+audio/
+.echo/
+speakers.json
+models/
+.worktrees/

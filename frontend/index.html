@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Echo Notes — Local Meeting Note Taker</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+            <line x1="12" y1="19" x2="12" y2="22"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-name">Echo Notes</div>
+          <div class="brand-sub">100% Local &amp; Private</div>
+        </div>
+        <button id="theme-toggle-btn" class="icon-btn" title="Toggle light/dark theme" aria-label="Toggle theme">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="sidebar-actions">
+        <button id="new-recording-btn" class="btn btn-primary btn-full">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+            <circle cx="12" cy="12" r="6"/>
+          </svg>
+          New Recording
+        </button>
+        <div class="sidebar-secondary-row">
+          <button id="import-audio-btn" class="btn btn-ghost btn-sm" title="Transcribe an audio or video file">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="17 8 12 3 7 8"/>
+              <line x1="12" y1="3" x2="12" y2="15"/>
+            </svg>
+            Import Audio
+          </button>
+          <button id="open-folder-btn" class="btn btn-ghost btn-sm" title="Open Markdown notes folder in Explorer">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+            </svg>
+            Notes Folder
+          </button>
+        </div>
+        <input type="file" id="audio-file-input" accept=".wav,.mp3,.m4a,.ogg,.flac,.webm,.mp4,.mkv" hidden />
+      </div>
+
+      <div class="search-box">
+        <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+        </svg>
+        <input type="search" id="search-input" placeholder="Search notes & transcripts..." autocomplete="off" />
+      </div>
+
+      <div id="meetings-list" class="meetings-list">
+        <div class="empty-list">Loading meetings...</div>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="status-pills">
+          <div class="status-row" id="whisper-status-row" title="Local Whisper speech-to-text status">
+            <span class="dot dot-muted" id="whisper-dot"></span>
+            <span class="status-label">Whisper</span>
+            <span class="status-value" id="whisper-status-text">Checking...</span>
+          </div>
+          <div class="status-row" id="ollama-status-row" title="Local Ollama LLM summarizer status">
+            <span class="dot dot-muted" id="ollama-dot"></span>
+            <span class="status-label">Ollama</span>
+            <span class="status-value" id="ollama-status-text">Checking...</span>
+          </div>
+        </div>
+        <div class="sidebar-footer-actions">
+          <button id="settings-btn" class="btn btn-ghost btn-sm" style="flex:1">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="3"/>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+            </svg>
+            Settings
+          </button>
+          <button id="quit-app-btn" class="btn btn-ghost btn-sm btn-text-danger" title="Stop Echo Notes background server and quit">
+            Quit
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Content Area -->
+    <main class="main-area">
+      <!-- RECORDING / CAPTURE VIEW -->
+      <section id="recorder-view" class="view active">
+        <header class="view-header">
+          <div class="title-block">
+            <input
+              type="text"
+              id="rec-title-input"
+              class="title-input"
+              placeholder="Meeting title (optional — auto-named after recording)"
+            />
+            <div class="meta-bar">
+              <label class="inline-select">
+                <span>Note Style:</span>
+                <select id="rec-template-select"></select>
+              </label>
+              <span id="rec-status-badge" class="badge badge-idle">Ready</span>
+              <span id="transcribing-badge" class="badge badge-processing hidden">
+                <span class="spinner-xs"></span> Transcribing...
+              </span>
+            </div>
+          </div>
+          <div class="recorder-controls">
+            <div id="rec-timer" class="rec-timer">00:00:00</div>
+            <button id="start-rec-btn" class="btn btn-record">
+              <span class="rec-dot"></span>
+              Start Listening
+            </button>
+            <button id="pause-rec-btn" class="btn btn-secondary hidden">Pause</button>
+            <button id="stop-rec-btn" class="btn btn-danger hidden">Stop &amp; Summarize</button>
+          </div>
+        </header>
+
+        <!-- Dual Audio Source Panel -->
+        <div class="audio-sources-grid">
+          <div class="source-card" id="sys-source-card">
+            <div class="source-header">
+              <label class="toggle-wrap">
+                <input type="checkbox" id="toggle-system-audio" checked />
+                <span class="toggle-slider"></span>
+                <span class="source-title">System Audio (What You Hear)</span>
+              </label>
+              <span class="source-tag source-tag-sys">Loopback</span>
+            </div>
+            <div class="source-controls">
+              <select id="sys-device-select" class="device-select"></select>
+              <div class="meter-track" title="Live system audio level">
+                <div id="sys-meter-fill" class="meter-fill meter-sys"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="source-card" id="mic-source-card">
+            <div class="source-header">
+              <label class="toggle-wrap">
+                <input type="checkbox" id="toggle-mic-audio" checked />
+                <span class="toggle-slider"></span>
+                <span class="source-title">Microphone (Your Voice)</span>
+              </label>
+              <span class="source-tag source-tag-mic">Mic</span>
+            </div>
+            <div class="source-controls">
+              <select id="mic-device-select" class="device-select"></select>
+              <div class="meter-track" title="Live microphone level">
+                <div id="mic-meter-fill" class="meter-fill meter-mic"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="rec-warnings" class="warning-banner hidden"></div>
+
+        <!-- Split Workspace: Live Transcript + Live Jottings -->
+        <div class="live-split">
+          <div class="panel transcript-panel">
+            <div class="panel-header">
+              <h3>Live Transcript</h3>
+              <span id="live-segment-count" class="muted-text">0 segments</span>
+            </div>
+            <div id="live-transcript-feed" class="transcript-feed">
+              <div class="placeholder-state">
+                <div class="placeholder-icon">
+                  <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                    <path d="M2 10v3M6 6v11M10 3v18M14 8v7M18 5v13M22 10v3"/>
+                  </svg>
+                </div>
+                <h4>Listening to any audio on your PC</h4>
+                <p>
+                  Hit <strong>Start Listening</strong> during a Zoom, Teams, Meet, Discord call, or any video/podcast.
+                  Echo Notes captures your speakers/headphones and mic locally, transcribes live with Whisper,
+                  and generates clean Markdown notes with Ollama.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel jottings-panel">
+            <div class="panel-header">
+              <h3>My Jottings</h3>
+              <span class="muted-text">Woven into AI summary</span>
+            </div>
+            <textarea
+              id="live-jottings"
+              class="jottings-textarea"
+              placeholder="Jot down quick bullets, names, or key moments while listening...&#10;&#10;Echo Notes will prioritize and expand these using the transcript when generating your summary."
+            ></textarea>
+          </div>
+        </div>
+      </section>
+
+      <!-- MEETING DETAIL VIEW -->
+      <section id="detail-view" class="view">
+        <header class="view-header">
+          <div class="title-block">
+            <input type="text" id="detail-title-input" class="title-input" />
+            <div class="meta-bar" id="detail-meta-bar"></div>
+          </div>
+          <div class="detail-actions">
+            <button id="copy-md-btn" class="btn btn-secondary btn-sm">Copy Markdown</button>
+            <button id="reveal-file-btn" class="btn btn-ghost btn-sm" title="Show .md file in Explorer">Show File</button>
+            <button id="delete-meeting-btn" class="btn btn-ghost btn-sm btn-text-danger">Delete</button>
+          </div>
+        </header>
+
+        <div class="tabs-bar">
+          <button class="tab-btn active" data-tab="notes">Structured Notes</button>
+          <button class="tab-btn" data-tab="transcript">Transcript <span id="detail-seg-badge" class="pill-count">0</span></button>
+          <button class="tab-btn" data-tab="ask">Ask Meeting AI</button>
+        </div>
+
+        <!-- TAB: STRUCTURED NOTES -->
+        <div id="tab-notes" class="tab-pane active">
+          <div class="notes-toolbar">
+            <div class="resummarize-controls">
+              <select id="detail-template-select" class="select-sm"></select>
+              <input
+                type="text"
+                id="custom-instructions-input"
+                class="input-sm"
+                placeholder="Optional focus (e.g. 'Focus on deadlines & owners')"
+              />
+              <button id="summarize-btn" class="btn btn-primary btn-sm">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+                </svg>
+                Generate Notes
+              </button>
+            </div>
+            <div class="edit-toggle-group">
+              <button id="toggle-edit-notes-btn" class="btn btn-ghost btn-sm">Edit Markdown</button>
+              <button id="save-notes-btn" class="btn btn-primary btn-sm hidden">Save Changes</button>
+            </div>
+          </div>
+
+          <div id="summarize-banner" class="info-banner hidden">
+            <span class="spinner-xs"></span>
+            <span id="summarize-banner-text">Generating notes locally with Ollama...</span>
+          </div>
+
+          <div class="notes-scroll-area">
+            <article id="notes-rendered" class="markdown-body"></article>
+            <textarea id="notes-editor" class="notes-editor hidden"></textarea>
+
+            <details id="detail-jottings-box" class="jottings-accordion hidden">
+              <summary>My Jottings from this session</summary>
+              <textarea id="detail-jottings-input" class="jottings-mini"></textarea>
+            </details>
+          </div>
+        </div>
+
+        <!-- TAB: TRANSCRIPT -->
+        <div id="tab-transcript" class="tab-pane">
+          <div class="transcript-toolbar">
+            <input type="search" id="transcript-filter-input" class="input-sm" placeholder="Filter transcript..." />
+            <div class="filter-pills">
+              <button class="filter-pill active" data-source="all">All</button>
+              <button class="filter-pill" data-source="system">System Audio</button>
+              <button class="filter-pill" data-source="mic">You</button>
+            </div>
+            <button id="copy-transcript-btn" class="btn btn-ghost btn-sm">Copy Transcript</button>
+          </div>
+          <div id="detail-transcript-feed" class="transcript-feed"></div>
+        </div>
+
+        <!-- TAB: ASK AI -->
+        <div id="tab-ask" class="tab-pane">
+          <div class="ask-container">
+            <div id="ask-messages" class="ask-messages">
+              <div class="ask-welcome">
+                <h4>Ask anything about this meeting</h4>
+                <p>Runs 100% locally via Ollama using this meeting's notes and full transcript.</p>
+                <div class="quick-prompts">
+                  <button class="quick-prompt-btn">What were all the action items and owners?</button>
+                  <button class="quick-prompt-btn">Summarize the main decisions made.</button>
+                  <button class="quick-prompt-btn">Were any deadlines or dates mentioned?</button>
+                  <button class="quick-prompt-btn">Draft a short follow-up email based on this call.</button>
+                </div>
+              </div>
+            </div>
+            <form id="ask-form" class="ask-input-bar">
+              <input
+                type="text"
+                id="ask-input"
+                placeholder="Ask a question about this meeting..."
+                autocomplete="off"
+                required
+              />
+              <button type="submit" id="ask-submit-btn" class="btn btn-primary">Ask</button>
+            </form>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- SETTINGS MODAL -->
+  <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>Settings</h2>
+        <button id="close-settings-btn" class="icon-btn" aria-label="Close settings">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="settings-section">
+          <h3>Storage</h3>
+          <label class="field">
+            <span>Markdown Notes Folder</span>
+            <input type="text" id="set-notes-dir" />
+            <small>Each meeting is saved as a clean `.md` file with YAML frontmatter (works with Obsidian &amp; VS Code).</small>
+          </label>
+          <label class="checkbox-field">
+            <input type="checkbox" id="set-save-audio" />
+            <span>Archive raw WAV audio recordings alongside notes</span>
+          </label>
+        </div>
+
+        <div class="settings-section">
+          <h3>Speech-to-Text (Local Whisper)</h3>
+          <div class="field-grid">
+            <label class="field">
+              <span>Whisper Model</span>
+              <select id="set-whisper-model"></select>
+            </label>
+            <label class="field">
+              <span>Compute Device</span>
+              <select id="set-whisper-device">
+                <option value="auto">Auto (Prefer NVIDIA GPU)</option>
+                <option value="cuda">NVIDIA GPU (CUDA)</option>
+                <option value="cpu">CPU (int8)</option>
+              </select>
+            </label>
+          </div>
+          <div class="field-grid">
+            <label class="field">
+              <span>Language</span>
+              <select id="set-whisper-lang">
+                <option value="auto">Auto-detect</option>
+                <option value="en">English</option>
+                <option value="es">Spanish</option>
+                <option value="fr">French</option>
+                <option value="de">German</option>
+                <option value="zh">Chinese</option>
+                <option value="ja">Japanese</option>
+                <option value="ko">Korean</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Voice Activity Threshold (<span id="vad-val-label">0.008</span>)</span>
+              <input type="range" id="set-vad-threshold" min="0.002" max="0.03" step="0.001" />
+            </label>
+          </div>
+          <div class="inline-action-row">
+            <button id="preload-whisper-btn" class="btn btn-secondary btn-sm">Download / Warm Up Whisper Model</button>
+            <span id="whisper-preload-msg" class="muted-text"></span>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <h3>Summarization (Local Ollama)</h3>
+          <div class="field-grid">
+            <label class="field">
+              <span>Ollama Server URL</span>
+              <input type="text" id="set-ollama-url" />
+            </label>
+            <label class="field">
+              <span>Ollama Model</span>
+              <select id="set-ollama-model"></select>
+            </label>
+          </div>
+          <label class="checkbox-field">
+            <input type="checkbox" id="set-auto-summarize" />
+            <span>Automatically generate structured notes when recording stops</span>
+          </label>
+          <div class="inline-action-row">
+            <button id="start-ollama-btn" class="btn btn-secondary btn-sm">Start / Reconnect Ollama</button>
+            <span id="ollama-test-msg" class="muted-text"></span>
+          </div>
+        </div>
+
+        <div class="settings-section roadmap-section">
+          <div class="roadmap-badge">Future Extension Ready</div>
+          <p class="muted-text">
+            Presentation &amp; screen visual capture hooks (`visual_captures`) are already built into the note format so slide capture can be added cleanly later.
+          </p>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="cancel-settings-btn" class="btn btn-ghost">Cancel</button>
+        <button id="save-settings-btn" class="btn btn-primary">Save Settings</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

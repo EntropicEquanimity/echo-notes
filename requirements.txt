@@ -1,0 +1,13 @@
+fastapi
+uvicorn[standard]
+websockets
+pydantic
+PyAudioWPatch
+faster-whisper
+numpy
+scipy
+httpx
+pyyaml
+python-multipart
+nvidia-cublas-cu12
+nvidia-cudnn-cu12
