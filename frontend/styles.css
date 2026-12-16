@@ -641,6 +641,10 @@ select:focus, .input-sm:focus {
   gap: 10px;
 }
 
+.engine-warning {
+  margin: 0 0 12px;
+}
+
 .warning-banner {
   background: rgba(245, 158, 11, 0.12);
   border: 1px solid rgba(245, 158, 11, 0.35);

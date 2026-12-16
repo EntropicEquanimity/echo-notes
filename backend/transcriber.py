@@ -233,7 +233,7 @@ class WhisperTranscriber:
                 self._loading = False
 
     def unload(self) -> None:
-        """Release Whisper model from GPU/CPU memory (frees VRAM for local Ollama)."""
+        """Release Whisper model from GPU/CPU memory."""
         with self._lock:
             if self._model is not None:
                 import gc

@@ -6,11 +6,12 @@ this process that would freeze the server and drop audio from a recording made m
 from __future__ import annotations
 
 import multiprocessing
+import threading
 from multiprocessing import shared_memory
 
 import numpy as np
 
-from .speakers import MIN_AUDIO_DURATION, SAMPLE_RATE, SherpaSpeakers, Turn
+from .speakers import MIN_AUDIO_DURATION, SAMPLE_RATE, Interrupted, SherpaSpeakers, Turn
 
 
 def _child(result, diarizer_class, models_dir, memory_name: str, samples: int) -> None:
@@ -30,6 +31,25 @@ class IsolatedSpeakers(SherpaSpeakers):
 
     diarizer_class = SherpaSpeakers
 
+    def __init__(self, models_dir) -> None:
+        super().__init__(models_dir)
+        self._children: set = set()
+        self._children_lock = threading.Lock()
+        self._closed = False
+
+    def children(self) -> list:
+        with self._children_lock:
+            return list(self._children)
+
+    def close(self) -> None:
+        """Terminate running diarizations: a daemon child outlives os._exit on Windows."""
+        with self._children_lock:
+            self._closed = True
+            children = list(self._children)
+        for child in children:
+            child.terminate()
+            child.join(5)
+
     def diarize(self, audio_16k: np.ndarray) -> list[Turn]:
         audio = np.asarray(audio_16k, dtype=np.float32)
         if len(audio) < MIN_AUDIO_DURATION * SAMPLE_RATE:
@@ -46,14 +66,26 @@ class IsolatedSpeakers(SherpaSpeakers):
                 daemon=True,
             )
             with receive:
-                child.start()
+                with self._children_lock:
+                    if self._closed:
+                        raise Interrupted()
+                    child.start()
+                    self._children.add(child)
                 send.close()  # so a dead child ends recv() instead of leaving it waiting
                 try:
+                    # A child killed while starting never closes its end, so watch it too
+                    while not receive.poll(0.2):
+                        if not child.is_alive() and not receive.poll(0):
+                            raise EOFError
                     ok, value = receive.recv()
                 except EOFError:
+                    if self._closed:
+                        raise Interrupted() from None
                     raise RuntimeError("Speaker separation stopped unexpectedly.") from None
                 finally:
                     child.join()
+                    with self._children_lock:
+                        self._children.discard(child)
         finally:
             memory.close()
             memory.unlink()

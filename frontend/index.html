@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Echo Notes — Local Meeting Note Taker</title>
+  <title>Echo Notes — Meeting Note Taker</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -20,7 +20,7 @@
         </div>
         <div>
           <div class="brand-name">Echo Notes</div>
-          <div class="brand-sub">100% Local &amp; Private</div>
+          <div class="brand-sub">Local by default</div>
         </div>
         <button id="theme-toggle-btn" class="icon-btn" title="Toggle light/dark theme" aria-label="Toggle theme">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -74,10 +74,10 @@
             <span class="status-label">Whisper</span>
             <span class="status-value" id="whisper-status-text">Checking...</span>
           </div>
-          <div class="status-row" id="ollama-status-row" title="Local Ollama LLM summarizer status">
-            <span class="dot dot-muted" id="ollama-dot"></span>
-            <span class="status-label">Ollama</span>
-            <span class="status-value" id="ollama-status-text">Checking...</span>
+          <div class="status-row" id="ai-status-row" title="AI engine for summaries, titles and questions">
+            <span class="dot dot-muted" id="ai-dot"></span>
+            <span class="status-label">AI</span>
+            <span class="status-value" id="ai-status-text">Checking...</span>
           </div>
         </div>
         <div class="sidebar-footer-actions">
@@ -185,8 +185,8 @@
                 <h4>Listening to any audio on your PC</h4>
                 <p>
                   Hit <strong>Start Listening</strong> during a Zoom, Teams, Meet, Discord call, or any video/podcast.
-                  Echo Notes captures your speakers/headphones and mic locally, transcribes live with Whisper,
-                  and generates clean Markdown notes with Ollama.
+                  Echo Notes captures your speakers/headphones and mic, transcribes them on this PC with Whisper,
+                  and writes clean Markdown notes with the AI engine chosen in Settings.
                 </p>
               </div>
             </div>
@@ -258,7 +258,7 @@
 
           <div id="summarize-banner" class="info-banner hidden">
             <span class="spinner-xs"></span>
-            <span id="summarize-banner-text">Generating notes locally with Ollama...</span>
+            <span id="summarize-banner-text">Generating notes...</span>
           </div>
 
           <div class="notes-scroll-area">
@@ -292,7 +292,7 @@
             <div id="ask-messages" class="ask-messages">
               <div class="ask-welcome">
                 <h4>Ask anything about this meeting</h4>
-                <p>Runs 100% locally via Ollama using this meeting's notes and full transcript.</p>
+                <p>Answers from this meeting's notes and transcript.</p>
                 <div class="quick-prompts">
                   <button class="quick-prompt-btn">What were all the action items and owners?</button>
                   <button class="quick-prompt-btn">Summarize the main decisions made.</button>
@@ -393,25 +393,34 @@
         </div>
 
         <div class="settings-section">
-          <h3>Summarization (Local Ollama)</h3>
-          <div class="field-grid">
+          <h3>AI Engine (notes, titles and questions)</h3>
+          <label class="field">
+            <span>Engine</span>
+            <select id="set-ai-engine"></select>
+            <small id="ai-engine-note"></small>
+          </label>
+          <div id="ai-engine-warning" class="warning-banner engine-warning hidden" role="alert"></div>
+          <div id="ai-local-fields">
+            <div class="field-grid">
+              <label class="field">
+                <span>Local Server URL</span>
+                <input type="text" id="set-llm-url" />
+              </label>
+              <label class="field">
+                <span>Model Name</span>
+                <input type="text" id="set-llm-model" />
+              </label>
+            </div>
             <label class="field">
-              <span>Ollama Server URL</span>
-              <input type="text" id="set-ollama-url" />
-            </label>
-            <label class="field">
-              <span>Ollama Model</span>
-              <select id="set-ollama-model"></select>
+              <span>Server Start Command (optional)</span>
+              <input type="text" id="set-llm-command" />
+              <small>A program or .cmd/.bat that starts the server when nothing answers at the URL. Echo Notes stops what it started when it closes.</small>
             </label>
           </div>
           <label class="checkbox-field">
             <input type="checkbox" id="set-auto-summarize" />
             <span>Automatically generate structured notes when recording stops</span>
           </label>
-          <div class="inline-action-row">
-            <button id="start-ollama-btn" class="btn btn-secondary btn-sm">Start / Reconnect Ollama</button>
-            <span id="ollama-test-msg" class="muted-text"></span>
-          </div>
         </div>
 
         <div class="settings-section">

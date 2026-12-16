@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from backend import config
 from backend.config import AppSettings
+from backend.llm import Engine
 from backend.redo import RedoQueue, audio_path, run_redo
 from backend.speakers import Turn, VoiceStore
 from backend.storage import MarkdownStorage, MeetingRecord, Sidecar, TranscriptSegment
@@ -367,7 +368,8 @@ def api(tmp_path, monkeypatch):
     main = importlib.import_module("backend.main")
     state = main.AppState(transcriber=FakeTranscriber(), speakers=FakeSpeakers())
     monkeypatch.setattr(main, "state", state)
-    client = TestClient(main.app)  # not entered, so no startup work runs
+    # not entered, so no startup work runs
+    client = TestClient(main.app, base_url="http://127.0.0.1:8765")
     client.state = state
     client.main = main
     yield client
@@ -518,17 +520,19 @@ def test_notes_folder_cannot_change_while_the_redo_runs(api, tmp_path):
 def test_summary_does_not_undo_a_redo_that_finished_meanwhile(api, monkeypatch):
     _meeting(api.state.storage)
 
-    class FakeSummarizer:
-        async def ensure_running(self):
-            return {"connected": True, "models": []}
+    class SlowEngine(Engine):
+        id = label = "fake"
 
-        async def stream_notes(self, **kwargs):
+        def available(self):
+            return True
+
+        async def stream(self, system, prompt):
             record = api.state.storage.get("m1")
             record.transcript[0].text = "redone text"
             api.state.storage.save(record)
             yield "made-up notes"
 
-    api.state.summarizer = FakeSummarizer()
+    monkeypatch.setattr(api.state, "engine", SlowEngine)
 
     response = api.post("/api/meetings/m1/summarize", json={})
 

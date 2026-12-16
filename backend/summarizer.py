@@ -1,19 +1,32 @@
+"""Notes, titles and answers from a transcript, within a 16k context. The AI is an Engine."""
 from __future__ import annotations
 
-import asyncio
-import json
 import logging
-import os
-import shutil
-import subprocess
-from pathlib import Path
-from typing import AsyncIterator, Optional
+import re
+from typing import AsyncIterator
 
-import httpx
-
+from .llm import Engine, estimate_tokens, token_cost
 from .storage import TranscriptSegment, format_timestamp
 
 logger = logging.getLogger("echo_notes.summarizer")
+
+INPUT_TOKENS = 9000  # anything longer is summarized in parts
+PART_TOKENS = 7000
+PASSAGE_TOKENS = 600  # how finely a long meeting is searched for an answer
+MAX_REDUCE_PASSES = 3
+# What the user adds is capped too, so the whole prompt stays in budget
+JOTTINGS_TOKENS = 3000
+INSTRUCTIONS_TOKENS = 500
+NOTES_TOKENS = 3000
+ASK_JOTTINGS_TOKENS = 1000
+QUESTION_TOKENS = 1000
+
+_WORD_RE = re.compile(r"[^\W_\u2e80-\u9fff\uac00-\ud7af]{3,}")
+_CJK_RUN_RE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]+")
+_STOPWORDS = frozenset(
+    "the and are was were with that this what when who how did does about for from have has will "
+    "they them there their our you your any all can could would should meeting".split()
+)
 
 NOTE_TEMPLATES: dict[str, dict[str, str]] = {
     "meeting": {
@@ -108,81 +121,98 @@ Brief overview of the technical problem or project discussed.
 }
 
 
-def _find_ollama_executable() -> Optional[str]:
-    found = shutil.which("ollama")
-    if found:
-        return found
-    local_app = os.environ.get("LOCALAPPDATA", "")
-    candidate = Path(local_app) / "Programs" / "Ollama" / "ollama.exe"
-    if candidate.exists():
-        return str(candidate)
-    return None
+def truncate_to_tokens(text: str, limit: int) -> str:
+    if estimate_tokens(text) <= limit:
+        return text
+    cost = 0.0
+    for index, char in enumerate(text):
+        cost += token_cost(char)
+        if cost > limit - 2:
+            return text[:index] + "..."
+    return text
 
 
-class OllamaSummarizer:
-    def __init__(self, base_url: str = "http://127.0.0.1:11434") -> None:
-        self.base_url = base_url.rstrip("/")
+def _cut_line(line: str, limit: int) -> list[str]:
+    """Split one line that is longer than the budget, at a space where there is one nearby."""
+    pieces = []
+    while estimate_tokens(line) > limit:
+        cost, end = 0.0, 0
+        while cost + token_cost(line[end]) <= limit - 1:
+            cost += token_cost(line[end])
+            end += 1
+        space = line.rfind(" ", int(end * 0.8), end)
+        if space > 0:
+            end = space + 1
+        pieces.append(line[:end])
+        line = line[end:]
+    pieces.append(line)
+    return pieces
 
-    def set_base_url(self, base_url: str) -> None:
-        self.base_url = base_url.rstrip("/")
 
-    async def check_status(self) -> dict:
-        try:
-            async with httpx.AsyncClient(timeout=3.0) as client:
-                resp = await client.get(f"{self.base_url}/api/tags")
-                resp.raise_for_status()
-                data = resp.json()
-                models = [m["name"] for m in data.get("models", [])]
-                return {
-                    "connected": True,
-                    "url": self.base_url,
-                    "models": models,
-                    "ollama_installed": _find_ollama_executable() is not None,
-                    "error": None,
-                }
-        except Exception as exc:
-            return {
-                "connected": False,
-                "url": self.base_url,
-                "models": [],
-                "ollama_installed": _find_ollama_executable() is not None,
-                "error": str(exc),
-            }
+def split_by_tokens(text: str, limit: int) -> list[str]:
+    """Pieces of at most `limit` tokens, broken between lines where possible."""
+    parts: list[str] = []
+    current: list[str] = []
+    size = 0
+    for line in text.split("\n"):
+        for piece in _cut_line(line, limit):
+            cost = estimate_tokens(piece) + 1
+            if current and size + cost > limit:
+                parts.append("\n".join(current))
+                current, size = [], 0
+            current.append(piece)
+            size += cost
+    if current:
+        parts.append("\n".join(current))
+    return parts
 
-    async def ensure_running(self) -> dict:
-        status = await self.check_status()
-        if status["connected"]:
-            return status
 
-        exe = _find_ollama_executable()
-        if not exe:
-            return status
+def _search_terms(question: str) -> set[str]:
+    lowered = question.lower()
+    terms = {w for w in _WORD_RE.findall(lowered) if w not in _STOPWORDS}
+    for run in _CJK_RUN_RE.findall(lowered):
+        # Chinese has no spaces, so pairs of characters stand in for words
+        terms.update(run[i : i + 2] for i in range(max(1, len(run) - 1)))
+    return terms
 
-        try:
-            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            startupinfo = None
-            if hasattr(subprocess, "STARTUPINFO"):
-                startupinfo = subprocess.STARTUPINFO()
-                startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-                startupinfo.wShowWindow = 0  # SW_HIDE
-            subprocess.Popen(
-                [exe, "serve"],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                creationflags=creationflags,
-                startupinfo=startupinfo,
-            )
-            for _ in range(16):
-                await asyncio.sleep(0.5)
-                status = await self.check_status()
-                if status["connected"]:
-                    logger.info("Started local Ollama server automatically.")
-                    return status
-        except Exception as exc:
-            logger.warning("Failed to auto-start Ollama: %s", exc)
-            status["error"] = str(exc)
-        return status
+
+def matching_passages(transcript: str, question: str, limit: int) -> str:
+    """The parts of a long transcript that best match the question's words, in meeting order."""
+    passages = split_by_tokens(transcript, PASSAGE_TOKENS)
+    terms = _search_terms(question)
+    scores = []
+    for passage in passages:
+        lowered = passage.lower()
+        scores.append(sum(min(lowered.count(term), 3) for term in terms))
+
+    # With nothing to go on for the rest, sample the whole meeting evenly
+    fits = max(1, limit // PASSAGE_TOKENS)
+    spread = {int(i * len(passages) / fits) for i in range(fits)}
+    order = sorted(range(len(passages)), key=lambda i: (-scores[i], i not in spread, i))
+
+    chosen: list[int] = []
+    used = 0
+    for index in order:
+        cost = estimate_tokens(passages[index]) + 3
+        if used + cost <= limit:
+            chosen.append(index)
+            used += cost
+
+    out: list[str] = []
+    previous = -1
+    for index in sorted(chosen):
+        if index != previous + 1:
+            out.append("...")
+        out.append(passages[index])
+        previous = index
+    if previous != len(passages) - 1:
+        out.append("...")
+    return "\n".join(out)
+
+
+class Summarizer:
+    def __init__(self, engine: Engine) -> None:
+        self.engine = engine
 
     @staticmethod
     def format_transcript_for_llm(segments: list[TranscriptSegment]) -> str:
@@ -192,51 +222,13 @@ class OllamaSummarizer:
             lines.append(f"[{ts}] {seg.speaker}: {seg.text}")
         return "\n".join(lines)
 
-    async def _generate_complete(self, model: str, prompt: str, system: str = "") -> str:
-        payload = {
-            "model": model,
-            "prompt": prompt,
-            "system": system,
-            "stream": False,
-            "options": {"temperature": 0.25},
-        }
-        async with httpx.AsyncClient(timeout=180.0) as client:
-            resp = await client.post(f"{self.base_url}/api/generate", json=payload)
-            resp.raise_for_status()
-            return str(resp.json().get("response", "")).strip()
-
-    async def _stream_generate(
-        self, model: str, prompt: str, system: str = ""
-    ) -> AsyncIterator[str]:
-        payload = {
-            "model": model,
-            "prompt": prompt,
-            "system": system,
-            "stream": True,
-            "options": {"temperature": 0.25},
-        }
-        async with httpx.AsyncClient(timeout=300.0) as client:
-            async with client.stream(
-                "POST", f"{self.base_url}/api/generate", json=payload
-            ) as resp:
-                resp.raise_for_status()
-                async for line in resp.aiter_lines():
-                    if not line:
-                        continue
-                    try:
-                        obj = json.loads(line)
-                    except Exception:
-                        continue
-                    token = obj.get("response", "")
-                    if token:
-                        yield token
-                    if obj.get("done"):
-                        break
+    async def _complete(self, prompt: str, system: str) -> str:
+        return "".join([token async for token in self.engine.stream(system, prompt)]).strip()
 
     async def generate_title(
-        self, model: str, transcript_text: str, fallback: str = "Meeting Notes"
+        self, segments: list[TranscriptSegment], fallback: str = "Meeting Notes"
     ) -> str:
-        snippet = transcript_text[:3000]
+        snippet = self.format_transcript_for_llm(segments)[:3000]
         if not snippet.strip():
             return fallback
         prompt = (
@@ -245,7 +237,7 @@ class OllamaSummarizer:
             f"{snippet}\n\nTitle:"
         )
         try:
-            title = await self._generate_complete(model, prompt)
+            title = await self._complete(prompt, "You write short, factual titles.")
             title = title.splitlines()[0].strip().strip('"\'*#`').rstrip(".")
             if 2 <= len(title) <= 80:
                 return title
@@ -253,9 +245,34 @@ class OllamaSummarizer:
             logger.warning("Title generation failed: %s", exc)
         return fallback
 
+    async def _condense(self, text: str, limit: int, system: str) -> str:
+        """Summarize in parts, again if needed, until the text fits `limit` tokens."""
+        for _ in range(MAX_REDUCE_PASSES):
+            if estimate_tokens(text) <= limit:
+                return text
+            chunks = split_by_tokens(text, PART_TOKENS)
+            parts = []
+            for number, chunk in enumerate(chunks, start=1):
+                prompt = (
+                    f"Summarize part {number} of {len(chunks)} of a longer transcript. "
+                    "Preserve all key points, names, numbers, decisions, action items, and questions:"
+                    f"\n\n{chunk}"
+                )
+                parts.append(f"### Part {number}\n{await self._complete(prompt, system)}")
+            shrunk = "\n\n".join(parts)
+            if estimate_tokens(shrunk) >= estimate_tokens(text):
+                text = shrunk
+                break  # asking again would not help
+            text = shrunk
+        # Give every part its share rather than losing the end of the meeting
+        parts = split_by_tokens(text, PART_TOKENS)
+        if estimate_tokens(text) <= limit:
+            return text
+        share = max(1, limit // len(parts) - 2)
+        return truncate_to_tokens("\n".join(truncate_to_tokens(p, share) for p in parts), limit)
+
     async def stream_notes(
         self,
-        model: str,
         segments: list[TranscriptSegment],
         template_id: str = "meeting",
         jottings: str = "",
@@ -275,58 +292,46 @@ class OllamaSummarizer:
             "Output ONLY the Markdown notes with no preamble or conversational filler."
         )
 
-        # Handle very long meetings with Map-Reduce chunking
-        source_material = transcript_text
-        if len(transcript_text) > 14000:
-            chunk_size = 10000
-            chunks = [
-                transcript_text[i : i + chunk_size]
-                for i in range(0, len(transcript_text), chunk_size)
-            ]
-            partial_summaries: list[str] = []
-            for idx, chunk in enumerate(chunks, start=1):
-                map_prompt = (
-                    f"Summarize part {idx} of {len(chunks)} of a longer transcript. "
-                    "Preserve all key points, names, numbers, decisions, action items, and questions:\n\n"
-                    f"{chunk}"
-                )
-                part = await self._generate_complete(model, map_prompt, system=system_prompt)
-                partial_summaries.append(f"### Part {idx}\n{part}")
-            source_material = "\n\n".join(partial_summaries)
+        jottings = truncate_to_tokens(jottings.strip(), JOTTINGS_TOKENS)
+        custom = truncate_to_tokens(custom_instructions.strip(), INSTRUCTIONS_TOKENS)
+        limit = INPUT_TOKENS - estimate_tokens(jottings) - estimate_tokens(custom)
+        source_material = await self._condense(transcript_text, limit, system_prompt)
 
         prompt_parts = [template["instructions"]]
-        if custom_instructions.strip():
-            prompt_parts.append(
-                f"\nAdditional user focus instructions:\n{custom_instructions.strip()}"
-            )
-        if jottings.strip():
+        if custom:
+            prompt_parts.append(f"\nAdditional user focus instructions:\n{custom}")
+        if jottings:
             prompt_parts.append(
                 "\nUser's live jottings during the session (prioritize and expand these with transcript context):\n"
-                f"{jottings.strip()}"
+                f"{jottings}"
             )
         prompt_parts.append(f"\nTranscript:\n{source_material}")
-        full_prompt = "\n".join(prompt_parts)
 
-        async for token in self._stream_generate(model, full_prompt, system=system_prompt):
+        async for token in self.engine.stream(system_prompt, "\n".join(prompt_parts)):
             yield token
 
     async def stream_answer(
         self,
-        model: str,
         question: str,
         notes: str,
         segments: list[TranscriptSegment],
         jottings: str = "",
     ) -> AsyncIterator[str]:
         transcript_text = self.format_transcript_for_llm(segments)
-        # Keep most relevant slice within safe local context size
-        if len(transcript_text) > 18000:
-            transcript_text = transcript_text[:18000] + "\n...[transcript truncated]..."
+        question = truncate_to_tokens(question.strip(), QUESTION_TOKENS)
+        total = sum(map(estimate_tokens, (transcript_text, notes, jottings, question)))
+        if total > INPUT_TOKENS:
+            notes = truncate_to_tokens(notes, NOTES_TOKENS)
+            jottings = truncate_to_tokens(jottings, ASK_JOTTINGS_TOKENS)
+            room = INPUT_TOKENS - sum(map(estimate_tokens, (notes, jottings, question)))
+            if estimate_tokens(transcript_text) > room:
+                transcript_text = matching_passages(transcript_text, question, room)
 
         system_prompt = (
             "You are Echo Notes Assistant. Answer the user's question accurately and concisely "
             "based ONLY on the meeting notes and transcript provided. Cite timestamps like [00:04:12] "
-            "when relevant. If the answer isn't in the meeting, say so clearly."
+            "when relevant. If the answer isn't in the meeting, say so clearly. "
+            "A long transcript is given as selected parts, with ... between them."
         )
         prompt = (
             f"Meeting Notes:\n{notes or '(none)'}\n\n"
@@ -334,5 +339,5 @@ class OllamaSummarizer:
             f"Transcript:\n{transcript_text or '(none)'}\n\n"
             f"Question: {question}\n\nAnswer:"
         )
-        async for token in self._stream_generate(model, prompt, system=system_prompt):
+        async for token in self.engine.stream(system_prompt, prompt):
             yield token

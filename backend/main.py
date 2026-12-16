@@ -14,8 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi import FastAPI, File, HTTPException, UploadFile, WebSocket
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -29,7 +28,11 @@ from .audio_capture import (
 )
 from .config import PROJECT_ROOT, AppSettings, load_settings, save_settings
 from .diarize_process import IsolatedSpeakers
+from .lifecycle import IdleShutdown
+from .llm import Engine, engines
+from .llm_server import LlamaServer
 from .redo import RedoQueue, audio_path, delete_audio, existing_audio, set_redo_state
+from .security import OwnWindowOnly
 from .speakers import VoiceStore
 from .storage import (
     MarkdownStorage,
@@ -39,7 +42,7 @@ from .storage import (
     clean_name,
     generate_meeting_id,
 )
-from .summarizer import NOTE_TEMPLATES, OllamaSummarizer
+from .summarizer import NOTE_TEMPLATES, Summarizer
 from .transcriber import (
     AVAILABLE_WHISPER_MODELS,
     WhisperTranscriber,
@@ -56,16 +59,14 @@ FRONTEND_DIR = PROJECT_ROOT / "frontend"
 MODELS_DIR = PROJECT_ROOT / "models"
 # How long Stop waits for the last live lines before saving without them
 STOP_WAIT_SECONDS = 3.0
+# How long closing waits for recordings being saved
+CLOSE_WAIT_SECONDS = 15.0
+IDLE_POLL_SECONDS = 1.0
 # Names that stand for "nobody in particular" and are never remembered as a person
 _GENERIC_NAME_RE = re.compile(r"speaker \d+|you|system audio|audio|transcript", re.IGNORECASE)
 
 app = FastAPI(title="Echo Notes", version="1.0.0")
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+app.add_middleware(OwnWindowOnly)
 
 
 class RecordingStartRequest(BaseModel):
@@ -91,14 +92,12 @@ class MeetingUpdateRequest(BaseModel):
 
 class SummarizeRequest(BaseModel):
     template: Optional[str] = None
-    model: Optional[str] = None
     custom_instructions: str = ""
     auto_title: bool = False
 
 
 class AskRequest(BaseModel):
     question: str
-    model: Optional[str] = None
 
 
 class TranscriptImportRequest(BaseModel):
@@ -138,7 +137,11 @@ class AppState:
         self.storage = MarkdownStorage(self.settings.notes_dir)
         self.transcriber = transcriber or WhisperTranscriber()
         self.speakers = speakers or IsolatedSpeakers(MODELS_DIR)
-        self.summarizer = OllamaSummarizer(self.settings.ollama_url)
+        self.llm_server = self._new_llm_server()
+        # Set once the app starts closing
+        self.closing = False
+        self._closed = False
+        self._closing_lock = asyncio.Lock()
         self._voice_store: Optional[tuple[Path, VoiceStore]] = None
         self.redo = RedoQueue(
             storage=self.storage,
@@ -161,6 +164,56 @@ class AppState:
         # Stopped recordings whose rough transcript is not complete yet
         self.finalizing: set[str] = set()
         self._finalized = threading.Condition()
+
+    def _new_llm_server(self) -> LlamaServer:
+        return LlamaServer(self.settings.llm_server_command, self.settings.llm_url)
+
+    def engine(self) -> Optional[Engine]:
+        """The chosen engine, and only that one: nothing ever falls back to another."""
+        return engines(self.settings, self.llm_server).get(self.settings.ai_engine)
+
+    def start_llm_server(self) -> None:
+        """Have the local server loading before it is first needed."""
+        server = self.llm_server
+        if self.settings.ai_engine != "local" or not server.command:
+            return
+
+        def _start() -> None:
+            try:
+                server.ensure()
+            except Exception as exc:
+                logger.warning("%s", exc)
+
+        threading.Thread(target=_start, name="llm-server", daemon=True).start()
+
+    def apply_llm_settings(self, before: AppSettings) -> None:
+        now = self.settings
+        if (before.llm_url, before.llm_server_command) != (now.llm_url, now.llm_server_command):
+            self.llm_server.stop()  # only one that this app started
+            self.llm_server = self._new_llm_server()
+        elif before.ai_engine == now.ai_engine:
+            return
+        self.start_llm_server()
+
+    async def shutdown(self) -> None:
+        """Save any recording, leave unfinished passes pending, and stop what this app started."""
+        self.closing = True
+        async with self._closing_lock:
+            if self._closed:
+                return
+            self.redo.stop()
+            if self.is_recording and self.capture:
+                session, capture = self.take_recording()
+                try:
+                    await asyncio.to_thread(self.finish_recording, session, capture, False)
+                except Exception:
+                    logger.exception("Could not save the recording while closing")
+            await asyncio.to_thread(self.wait_finalized, CLOSE_WAIT_SECONDS)
+            close_speakers = getattr(self.speakers, "close", None)
+            if close_speakers:
+                await asyncio.to_thread(close_speakers)
+            await asyncio.to_thread(self.llm_server.stop)
+            self._closed = True
 
     @property
     def current_meeting(self) -> Optional[MeetingRecord]:
@@ -332,19 +385,32 @@ class AppState:
 state = AppState()
 
 
+_background_tasks: set[asyncio.Task] = set()
+
+
+async def _watch_pages(idle: Optional[IdleShutdown] = None) -> None:
+    """Close the app once its window has been gone for a while."""
+    idle = idle or IdleShutdown()
+    while True:
+        await asyncio.sleep(IDLE_POLL_SECONDS)
+        if idle.should_exit(len(state.ws_clients), state.is_recording):
+            logger.info("The window was closed: shutting down.")
+            await state.shutdown()
+            _exit_in_background()
+            return
+
+
 @app.on_event("startup")
 async def on_startup() -> None:
     state.loop = asyncio.get_running_loop()
-    # Try auto-connecting / starting Ollama in background so it's ready right away
-    async def _init_services():
-        ollama_status = await state.summarizer.ensure_running()
-        if ollama_status["connected"] and ollama_status["models"]:
-            if state.settings.ollama_model not in ollama_status["models"]:
-                state.settings.ollama_model = ollama_status["models"][0]
-                save_settings(state.settings)
-
-    asyncio.create_task(_init_services())
+    state.start_llm_server()
     state.redo.resume_pending()
+    _background_tasks.add(asyncio.create_task(_watch_pages()))
+
+
+@app.on_event("shutdown")
+async def on_shutdown() -> None:
+    await state.shutdown()  # Ctrl+C and the like
 
 
 @app.get("/")
@@ -357,14 +423,44 @@ app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
 
 @app.get("/api/health")
 async def get_health():
-    ollama = await state.summarizer.check_status()
+    engine = state.engine()
+    ai = None
+    if engine is not None:
+        ai = {
+            "id": engine.id,
+            "label": engine.label,
+            "model": engine.model_name,
+            "available": engine.available(),
+            # "ready" | "loading" | "down", for the local server only
+            "server": await asyncio.to_thread(state.llm_server.status)
+            if engine.id == "local"
+            else None,
+        }
     return {
         "status": "ok",
         "recording": state.is_recording,
         "paused": state.capture.is_paused if state.capture else False,
         "whisper": state.transcriber.status,
-        "ollama": ollama,
+        "ai": ai,
         "notes_dir": state.settings.notes_dir,
+    }
+
+
+@app.get("/api/engines")
+async def get_engines():
+    """The engines that are installed, with who receives the transcript."""
+    return {
+        "selected": state.settings.ai_engine,
+        "engines": [
+            {
+                "id": e.id,
+                "label": e.label,
+                "company": e.company,
+                "warning": e.warning,
+            }
+            for e in engines(state.settings).values()
+            if e.available()
+        ],
     }
 
 
@@ -400,17 +496,13 @@ async def update_settings(new_settings: AppSettings):
             status_code=409,
             detail="Change the notes folder after the recording and its accurate pass finish.",
         )
+    before = state.settings
     state.settings = save_settings(new_settings)
     state.storage.set_notes_dir(state.settings.notes_dir)
-    state.summarizer.set_base_url(state.settings.ollama_url)
+    await asyncio.to_thread(state.apply_llm_settings, before)
     if moved:
         state.redo.resume_pending()
     return state.settings.model_dump()
-
-
-@app.post("/api/ollama/start")
-async def start_ollama():
-    return await state.summarizer.ensure_running()
 
 
 @app.post("/api/whisper/preload")
@@ -440,6 +532,8 @@ async def get_recording_status():
 
 @app.post("/api/recording/start")
 async def start_recording(req: RecordingStartRequest):
+    if state.closing:
+        raise HTTPException(status_code=503, detail="Echo Notes is closing.")
     if state.is_recording:
         raise HTTPException(status_code=400, detail="A recording is already in progress.")
 
@@ -482,7 +576,6 @@ async def start_recording(req: RecordingStartRequest):
         created_at=now.isoformat(timespec="seconds"),
         duration_seconds=0.0,
         template=template,
-        model=state.settings.ollama_model,
         whisper_model=state.settings.whisper_model,
         sources=[],
     )
@@ -740,25 +833,29 @@ async def forget_speaker(speaker_id: str):
     return {"deleted": True}
 
 
+def _require_engine() -> Engine:
+    """The chosen engine, or an error: a transcript never goes anywhere else instead."""
+    engine = state.engine()
+    if engine is None:
+        raise HTTPException(status_code=503, detail="Choose an AI engine in Settings.")
+    if not engine.available():
+        raise HTTPException(
+            status_code=503,
+            detail=f"{engine.label} is not installed. Choose another AI engine in Settings.",
+        )
+    return engine
+
+
 @app.post("/api/meetings/{meeting_id}/summarize")
 async def summarize_meeting(meeting_id: str, req: SummarizeRequest):
     rec = state.storage.get(meeting_id)
     if not rec:
         raise HTTPException(status_code=404, detail="Meeting not found.")
 
-    # Ensure Whisper isn't holding GPU VRAM while Ollama summarizes
+    engine = _require_engine()
+    # The local server may need the graphics memory
     await asyncio.to_thread(state.release_transcriber)
-
-    ollama_status = await state.summarizer.ensure_running()
-    if not ollama_status["connected"]:
-        raise HTTPException(
-            status_code=503,
-            detail="Local Ollama server is not running. Start Ollama and try again.",
-        )
-
-    model = req.model or state.settings.ollama_model
-    if ollama_status["models"] and model not in ollama_status["models"]:
-        model = ollama_status["models"][0]
+    summarizer = Summarizer(engine)
 
     template_id = req.template or rec.template or state.settings.default_template
 
@@ -769,15 +866,11 @@ async def summarize_meeting(meeting_id: str, req: SummarizeRequest):
         try:
             # Optional smart title generation when title is still default timestamp
             if req.auto_title and rec.title.startswith("Meeting —") and rec.transcript:
-                transcript_text = state.summarizer.format_transcript_for_llm(rec.transcript)
-                new_title = await state.summarizer.generate_title(
-                    model, transcript_text, fallback=rec.title
-                )
+                new_title = await summarizer.generate_title(rec.transcript, fallback=rec.title)
                 if new_title and new_title != rec.title:
                     yield f"data: {json.dumps({'type': 'title', 'title': new_title})}\n\n"
 
-            async for token in state.summarizer.stream_notes(
-                model=model,
+            async for token in summarizer.stream_notes(
                 segments=rec.transcript,
                 template_id=template_id,
                 jottings=rec.jottings,
@@ -793,7 +886,7 @@ async def summarize_meeting(meeting_id: str, req: SummarizeRequest):
                     raise RuntimeError("The meeting was deleted.")
                 current.notes = "".join(full_notes).strip()
                 current.template = template_id
-                current.model = model
+                current.model = engine.model_name
                 if new_title and current.title == old_title:
                     current.title = new_title
                 saved = state.storage.save(current)
@@ -812,21 +905,12 @@ async def ask_meeting(meeting_id: str, req: AskRequest):
     if not rec:
         raise HTTPException(status_code=404, detail="Meeting not found.")
 
-    # Ensure Whisper isn't holding GPU VRAM while Ollama summarizes
+    engine = _require_engine()
     await asyncio.to_thread(state.release_transcriber)
-
-    ollama_status = await state.summarizer.ensure_running()
-    if not ollama_status["connected"]:
-        raise HTTPException(status_code=503, detail="Local Ollama server is not running.")
-
-    model = req.model or state.settings.ollama_model
-    if ollama_status["models"] and model not in ollama_status["models"]:
-        model = ollama_status["models"][0]
 
     async def _event_stream():
         try:
-            async for token in state.summarizer.stream_answer(
-                model=model,
+            async for token in Summarizer(engine).stream_answer(
                 question=req.question,
                 notes=rec.notes,
                 segments=rec.transcript,
@@ -874,7 +958,6 @@ async def import_audio_file(file: UploadFile = File(...), template: str = "meeti
         created_at=now.isoformat(timespec="seconds"),
         duration_seconds=round(duration, 1),
         template=template,
-        model=state.settings.ollama_model,
         whisper_model=state.settings.whisper_model,
         sources=["file"],
         audio_file=str(wav_path),
@@ -914,7 +997,6 @@ async def create_from_transcript(req: TranscriptImportRequest):
         created_at=now.isoformat(timespec="seconds"),
         duration_seconds=0.0,
         template=req.template,
-        model=state.settings.ollama_model,
         whisper_model="manual",
         sources=["manual"],
         transcript=segments,
@@ -944,21 +1026,19 @@ async def open_meeting_file(meeting_id: str):
 
 def _exit_soon() -> None:
     time.sleep(0.3)
+    state.storage.lock.acquire(timeout=5)  # not in the middle of writing a meeting
     os._exit(0)
+
+
+def _exit_in_background() -> None:
+    threading.Thread(target=_exit_soon, daemon=True).start()
 
 
 @app.post("/api/system/shutdown")
 async def shutdown_server():
     """Cleanly stop any active recording and shut down the background headless server."""
-    if state.is_recording and state.capture:
-        # Saved now; the accurate pass runs at the next launch
-        session, capture = state.take_recording()
-        try:
-            await asyncio.to_thread(state.finish_recording, session, capture, False)
-        except Exception:
-            logger.exception("Could not save the recording while quitting")
-
-    threading.Thread(target=_exit_soon, daemon=True).start()
+    await state.shutdown()
+    _exit_in_background()
     return {"shutting_down": True}
 
 
@@ -982,7 +1062,7 @@ async def websocket_live(ws: WebSocket):
         )
         while True:
             await ws.receive_text()
-    except WebSocketDisconnect:
-        state.ws_clients.discard(ws)
     except Exception:
+        pass
+    finally:
         state.ws_clients.discard(ws)

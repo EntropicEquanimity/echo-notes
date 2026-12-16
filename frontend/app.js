@@ -1,11 +1,11 @@
-/* Echo Notes — Local Desktop Web UI (zero external dependencies) */
+/* Echo Notes — Desktop Web UI (zero external dependencies) */
 
 const state = {
   settings: null,
   devices: { system_devices: [], mic_devices: [] },
   templates: [],
   whisperModels: [],
-  ollamaModels: [],
+  engines: [], // the installed AI engines
   meetings: [],
   selectedMeeting: null,
   isRecording: false,
@@ -80,10 +80,32 @@ async function api(path, options = {}) {
   return res.json();
 }
 
+// --- AI engine ---
+function currentEngine() {
+  const id = state.settings?.ai_engine || "local";
+  return state.engines.find((e) => e.id === id) || { id, label: id, company: null, warning: null };
+}
+
+// Said wherever text is about to be summarized or asked about, so it is clear where it goes
+function engineDescription() {
+  const e = currentEngine();
+  return e.company
+    ? `with ${e.label} (sends your transcript to ${e.company})`
+    : "with your local AI server";
+}
+
+async function loadEngines() {
+  try {
+    state.engines = (await api("/api/engines")).engines;
+  } catch (err) {
+    console.error(err);
+  }
+}
+
 // --- Offline Markdown Renderer (with interactive checkboxes) ---
 function renderMarkdown(md) {
   if (!md || !md.trim()) {
-    return `<p class="muted-text">No structured notes generated yet. Click <strong>Generate Notes</strong> above to summarize this transcript locally with Ollama.</p>`;
+    return `<p class="muted-text">No structured notes generated yet. Click <strong>Generate Notes</strong> above to summarize this transcript.</p>`;
   }
 
   const lines = md.replace(/\r\n/g, "\n").split("\n");
@@ -316,7 +338,7 @@ function renderLiveTranscript() {
         <p>${
           state.isRecording
             ? "Play audio on your computer or speak into your mic — transcript lines will appear here automatically."
-            : "Hit <strong>Start Listening</strong> during a Zoom, Teams, Meet, Discord call, or any video/podcast. Echo Notes captures your speakers/headphones and mic locally, transcribes live with Whisper, and generates clean Markdown notes with Ollama."
+            : "Hit <strong>Start Listening</strong> during a Zoom, Teams, Meet, Discord call, or any video/podcast. Echo Notes captures your speakers/headphones and mic, transcribes them on this PC with Whisper, and writes clean Markdown notes with the AI engine chosen in Settings."
         }</p>
       </div>`;
     return;
@@ -376,17 +398,19 @@ async function refreshHealth() {
       wText.textContent = `${state.settings?.whisper_model || "small.en"} (${w.cuda_available ? "GPU ready" : "CPU"})`;
     }
 
-    const o = h.ollama;
-    const oDot = $("ollama-dot");
-    const oText = $("ollama-status-text");
-    state.ollamaModels = o.models || [];
-    if (o.connected) {
-      oDot.className = "dot dot-ok";
-      const activeModel = state.settings?.ollama_model || o.models[0] || "No models";
-      oText.textContent = activeModel;
+    const ai = h.ai;
+    const aiDot = $("ai-dot");
+    const aiText = $("ai-status-text");
+    if (!ai) {
+      aiDot.className = "dot dot-warn";
+      aiText.textContent = "Choose in Settings";
+    } else if (ai.id !== "local") {
+      aiDot.className = ai.available ? "dot dot-ok" : "dot dot-warn";
+      aiText.textContent = ai.available ? ai.label : `${ai.label} (not installed)`;
     } else {
-      oDot.className = "dot dot-warn";
-      oText.textContent = o.ollama_installed ? "Offline (click Settings)" : "Not installed";
+      aiDot.className = ai.server === "ready" ? "dot dot-ok" : "dot dot-warn";
+      aiText.textContent =
+        ai.server === "ready" ? ai.model : ai.server === "loading" ? "Loading model..." : "Offline";
     }
   } catch (err) {
     console.error("Health check failed:", err);
@@ -711,7 +735,7 @@ async function runSummarize(meetingId, extraOpts = {}) {
   const onScreen = state.selectedMeeting?.id === meetingId;
   if (onScreen) {
     banner.classList.remove("hidden");
-    bannerText.textContent = "Generating structured notes locally with Ollama...";
+    bannerText.textContent = `Generating structured notes ${engineDescription()}...`;
     btn.disabled = true;
   }
 
@@ -808,7 +832,7 @@ function resetAskChat() {
   $("ask-messages").innerHTML = `
     <div class="ask-welcome">
       <h4>Ask anything about this meeting</h4>
-      <p>Runs 100% locally via Ollama using this meeting's notes and full transcript.</p>
+      <p>Answers ${escapeHtml(engineDescription())}, from this meeting's notes and transcript.</p>
       <div class="quick-prompts">
         <button class="quick-prompt-btn">What were all the action items and owners?</button>
         <button class="quick-prompt-btn">Summarize the main decisions made.</button>
@@ -833,7 +857,7 @@ async function sendAskQuestion(question) {
 
   const aiBubble = document.createElement("div");
   aiBubble.className = "chat-bubble chat-ai markdown-body";
-  aiBubble.innerHTML = `<span class="spinner-xs"></span> Thinking locally...`;
+  aiBubble.innerHTML = `<span class="spinner-xs"></span> Thinking...`;
   box.appendChild(aiBubble);
   box.scrollTop = box.scrollHeight;
 
@@ -878,8 +902,46 @@ async function sendAskQuestion(question) {
 }
 
 // --- Settings Modal ---
+function renderEngineFields() {
+  const id = $("set-ai-engine").value;
+  const engine = state.engines.find((e) => e.id === id);
+  $("ai-engine-note").textContent =
+    id === "local"
+      ? "Text goes only to the server at the URL below."
+      : engine
+        ? `Sends your transcript to ${engine.company}.`
+        : "Not installed on this PC.";
+  $("ai-engine-warning").textContent = engine?.warning || "";
+  $("ai-engine-warning").classList.toggle("hidden", !engine?.warning);
+  $("ai-local-fields").classList.toggle("hidden", id !== "local");
+}
+
+function renderEnginePicker(selected) {
+  const select = $("set-ai-engine");
+  select.innerHTML = "";
+  for (const engine of state.engines) {
+    const opt = document.createElement("option");
+    opt.value = engine.id;
+    opt.textContent = !engine.company
+      ? "Local (default)"
+      : engine.company === engine.label
+        ? engine.label
+        : `${engine.label} (${engine.company})`;
+    select.appendChild(opt);
+  }
+  // A chosen tool that has since gone stays chosen, so saving never switches engines silently
+  if (!state.engines.some((e) => e.id === selected)) {
+    const opt = document.createElement("option");
+    opt.value = selected;
+    opt.textContent = `${selected} (not installed)`;
+    select.appendChild(opt);
+  }
+  select.value = selected;
+  renderEngineFields();
+}
+
 async function openSettingsModal() {
-  await refreshHealth();
+  await Promise.all([refreshHealth(), loadEngines()]);
   const s = state.settings;
   $("set-notes-dir").value = s.notes_dir;
   $("set-save-audio").checked = !!s.save_audio;
@@ -890,7 +952,10 @@ async function openSettingsModal() {
   loadSpeakerList();
   $("set-vad-threshold").value = String(s.vad_threshold);
   $("vad-val-label").textContent = String(s.vad_threshold);
-  $("set-ollama-url").value = s.ollama_url;
+  renderEnginePicker(s.ai_engine);
+  $("set-llm-url").value = s.llm_url;
+  $("set-llm-model").value = s.llm_model;
+  $("set-llm-command").value = s.llm_server_command;
   $("set-auto-summarize").checked = !!s.auto_summarize;
 
   const wmSel = $("set-whisper-model");
@@ -903,19 +968,7 @@ async function openSettingsModal() {
   }
   wmSel.value = s.whisper_model;
 
-  const omSel = $("set-ollama-model");
-  omSel.innerHTML = "";
-  const models = state.ollamaModels.length ? state.ollamaModels : [s.ollama_model];
-  for (const name of models) {
-    const opt = document.createElement("option");
-    opt.value = name;
-    opt.textContent = name;
-    omSel.appendChild(opt);
-  }
-  omSel.value = models.includes(s.ollama_model) ? s.ollama_model : models[0];
-
   $("whisper-preload-msg").textContent = "";
-  $("ollama-test-msg").textContent = "";
   $("settings-modal").classList.remove("hidden");
 }
 
@@ -930,8 +983,10 @@ async function saveSettingsFromModal() {
     spoken_languages: selectedSpokenLanguages(),
     chinese_script: $("set-chinese-script").value,
     vad_threshold: Number($("set-vad-threshold").value),
-    ollama_url: $("set-ollama-url").value.trim() || "http://127.0.0.1:11434",
-    ollama_model: $("set-ollama-model").value,
+    ai_engine: $("set-ai-engine").value,
+    llm_url: $("set-llm-url").value.trim() || "http://127.0.0.1:8080/v1",
+    llm_model: $("set-llm-model").value.trim() || "qwen4-35b-a3b",
+    llm_server_command: $("set-llm-command").value.trim(),
     auto_summarize: $("set-auto-summarize").checked,
     capture_system: $("toggle-system-audio").checked,
     capture_mic: $("toggle-mic-audio").checked,
@@ -949,6 +1004,7 @@ async function saveSettingsFromModal() {
     });
     $("settings-modal").classList.add("hidden");
     showToast("Settings saved.", "success");
+    resetAskChat(); // it says which engine answers
     await Promise.all([refreshHealth(), loadMeetings($("search-input").value)]);
   } catch (err) {
     showToast(err.message, "error");
@@ -1154,6 +1210,7 @@ function bindEvents() {
     }
     try {
       await api("/api/system/shutdown", { method: "POST" });
+      state.isRecording = false; // saved by now: no second warning on closing
       showToast("Echo Notes stopped. You can close this window.");
       setTimeout(() => window.close(), 350);
     } catch {
@@ -1189,38 +1246,19 @@ function bindEvents() {
     }
   });
 
-  $("start-ollama-btn").addEventListener("click", async () => {
-    $("start-ollama-btn").disabled = true;
-    $("ollama-test-msg").textContent = "Starting / connecting to Ollama...";
-    try {
-      const res = await api("/api/ollama/start", { method: "POST" });
-      if (res.connected) {
-        state.ollamaModels = res.models || [];
-        const omSel = $("set-ollama-model");
-        omSel.innerHTML = "";
-        for (const name of state.ollamaModels) {
-          const opt = document.createElement("option");
-          opt.value = name;
-          opt.textContent = name;
-          omSel.appendChild(opt);
-        }
-        $("ollama-test-msg").textContent = `Connected! Found ${res.models.length} model(s).`;
-      } else {
-        $("ollama-test-msg").textContent = `Could not connect: ${res.error || "Check Ollama installation"}`;
-      }
-      refreshHealth();
-    } catch (err) {
-      $("ollama-test-msg").textContent = `Error: ${err.message}`;
-    } finally {
-      $("start-ollama-btn").disabled = false;
-    }
+  $("set-ai-engine").addEventListener("change", renderEngineFields);
+
+  window.addEventListener("beforeunload", (e) => {
+    if (!state.isRecording) return;
+    e.preventDefault();
+    e.returnValue = ""; // older browsers need this to show the warning
   });
 }
 
 // --- Boot ---
 async function init() {
   bindEvents();
-  await loadTemplatesAndSettings();
+  await Promise.all([loadTemplatesAndSettings(), loadEngines()]);
   await Promise.all([loadDevices(), loadMeetings(), refreshHealth()]);
   connectWebSocket();
   setInterval(refreshHealth, 15000);

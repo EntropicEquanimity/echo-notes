@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 
-from .speakers import assign_labels, cluster_embeddings, merge_turns
+from .speakers import Interrupted, assign_labels, cluster_embeddings, merge_turns
 from .storage import Sidecar, TranscriptSegment, safe_id
 from .transcriber import allowed_languages
 
@@ -181,6 +181,9 @@ def run_redo(
 
         if not keep_audio:
             delete_audio(notes_dir, meeting_id)
+    except Interrupted:
+        logger.info("The accurate pass for %s resumes at the next launch.", meeting_id)
+        return
     except Exception as exc:
         logger.exception("Accurate pass failed for %s", meeting_id)
         with storage.lock:
@@ -218,6 +221,11 @@ class RedoQueue:
         self._unfinished = 0
         self._changed = threading.Condition()
         self._thread: Optional[threading.Thread] = None
+        self._stopping = threading.Event()
+
+    def stop(self) -> None:
+        """Closing: the running pass ends at its next step, and all unfinished ones stay pending."""
+        self._stopping.set()
 
     def add(self, meeting_id: str) -> bool:
         """Queue a meeting; False if there is no such meeting."""
@@ -272,21 +280,24 @@ class RedoQueue:
         final: list[tuple[str, float]] = []
 
         def _progress(stage: str, value: float) -> None:
+            if self._stopping.is_set() and stage not in _FINAL_STAGES:
+                raise Interrupted()
             if stage in _FINAL_STAGES:
                 final.append((stage, value))
             else:
                 self._notify(meeting_id, stage, value)
 
         try:
-            run_redo(
-                meeting_id,
-                self._storage,
-                self._transcriber,
-                self._speakers,
-                self._get_store(),
-                self._get_settings(),
-                _progress,
-            )
+            if not self._stopping.is_set():
+                run_redo(
+                    meeting_id,
+                    self._storage,
+                    self._transcriber,
+                    self._speakers,
+                    self._get_store(),
+                    self._get_settings(),
+                    _progress,
+                )
         except Exception:
             logger.exception("Accurate pass crashed for %s", meeting_id)
 
@@ -294,7 +305,7 @@ class RedoQueue:
             self._ids.discard(meeting_id)
             removed = meeting_id in self._removed
             self._removed.discard(meeting_id)
-            idle = not self._ids
+            idle = not self._ids and not self._stopping.is_set()
         try:
             if removed:
                 delete_audio(self._storage.notes_dir, meeting_id)

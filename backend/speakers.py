@@ -12,6 +12,10 @@ MIN_AUDIO_DURATION = 0.5
 SAMPLE_RATE = 16000
 
 
+class Interrupted(Exception):
+    """The app is closing: leave the work to be resumed at the next launch."""
+
+
 @dataclass
 class Turn:
     start: float
