@@ -5,7 +5,6 @@ pydantic
 PyAudioWPatch
 faster-whisper
 numpy
-scipy
 httpx
 pyyaml
 python-multipart
