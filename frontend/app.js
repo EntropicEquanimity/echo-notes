@@ -231,6 +231,13 @@ function handleWsMessage(msg) {
       renderLiveTranscript();
     }
     $("rec-timer").textContent = formatTime(msg.elapsed || 0);
+    // Catch up on passes that finished while the page was not listening
+    for (const id of Object.keys(queuedSummaries())) runQueuedSummary(id);
+    if (state.selectedMeeting?.redo?.state === "pending") {
+      refreshAfterRedo(state.selectedMeeting.id);
+    }
+  } else if (msg.type === "redo") {
+    handleRedoMessage(msg);
   } else if (msg.type === "levels") {
     $("sys-meter-fill").style.width = `${Math.min(100, Math.round((msg.system || 0) * 100))}%`;
     $("mic-meter-fill").style.width = `${Math.min(100, Math.round((msg.mic || 0) * 100))}%`;
@@ -255,7 +262,8 @@ function handleWsMessage(msg) {
   }
 }
 
-function buildSegmentEl(seg) {
+// `naming` ({suggestions, pending}) makes the speaker label clickable
+function buildSegmentEl(seg, naming = null) {
   const row = document.createElement("div");
   row.className = "segment-row";
   const pillClass =
@@ -266,7 +274,18 @@ function buildSegmentEl(seg) {
       : "speaker-system";
   row.innerHTML = `
     <div class="segment-header">
-      <span class="speaker-pill ${pillClass}">${escapeHtml(seg.speaker)}</span>
+      ${
+        naming
+          ? `<button type="button" class="speaker-pill speaker-btn ${pillClass}" data-speaker="${escapeHtml(seg.speaker)}"
+              title="${naming.pending ? "Available when the accurate pass finishes" : "Name this speaker"}"
+              ${naming.pending ? "disabled" : ""}>${escapeHtml(seg.speaker)}</button>`
+          : `<span class="speaker-pill ${pillClass}">${escapeHtml(seg.speaker)}</span>`
+      }
+      ${
+        naming?.suggestions?.[seg.speaker]
+          ? `<span class="speaker-suggestion">${escapeHtml(naming.suggestions[seg.speaker])}?</span>`
+          : ""
+      }
       <span class="segment-ts">${formatTime(seg.timestamp)}</span>
     </div>
     <div class="segment-text">${escapeHtml(seg.text)}</div>
@@ -570,17 +589,15 @@ async function stopRecording() {
     state.liveSegments = [];
     renderLiveTranscript();
 
-    await loadMeetings($("search-input").value);
-    await openMeeting(savedMeeting.id);
-
-    if (
-      state.settings?.auto_summarize &&
-      (savedMeeting.transcript.length > 0 || savedMeeting.jottings.trim())
-    ) {
-      await runSummarize(savedMeeting.id, { auto_title: true });
+    if (state.settings?.auto_summarize) {
+      queueAutoSummary(savedMeeting.id, { auto_title: true });
+      showToast("Recording saved. Notes follow once the accurate pass finishes.", "success");
     } else {
       showToast("Recording saved to Markdown.", "success");
     }
+    await loadMeetings($("search-input").value);
+    await openMeeting(savedMeeting.id);
+    await runQueuedSummary(savedMeeting.id);
   } catch (err) {
     showToast(err.message, "error");
   } finally {
@@ -611,6 +628,10 @@ async function openMeeting(meetingId) {
     renderMeetingDetail();
     showDetailView();
     renderMeetingsList();
+    // The pass may have finished while this was loading
+    if (rec.redo?.state === "pending" && redoFinished(redoProgress[rec.id])) {
+      await refreshAfterRedo(rec.id);
+    }
   } catch (err) {
     showToast(err.message, "error");
   }
@@ -648,6 +669,7 @@ function renderMeetingDetail() {
   $("detail-jottings-box").classList.toggle("hidden", !hasJottings);
   $("detail-jottings-input").value = m.jottings || "";
 
+  renderRedoBanner();
   renderDetailTranscript();
   resetAskChat();
 }
@@ -667,13 +689,18 @@ function renderDetailTranscript() {
     return true;
   });
 
+  const pending = m.redo?.state === "pending";
   if (!filtered.length) {
-    feed.innerHTML = `<div class="empty-list">No transcript segments match this filter.</div>`;
+    const message =
+      pending && !m.transcript.length
+        ? "The transcript appears when the accurate pass finishes."
+        : "No transcript segments match this filter.";
+    feed.innerHTML = `<div class="empty-list">${message}</div>`;
     return;
   }
   feed.innerHTML = "";
   for (const seg of filtered) {
-    feed.appendChild(buildSegmentEl(seg));
+    feed.appendChild(buildSegmentEl(seg, { suggestions: m.suggestions, pending }));
   }
 }
 
@@ -681,9 +708,12 @@ async function runSummarize(meetingId, extraOpts = {}) {
   const banner = $("summarize-banner");
   const bannerText = $("summarize-banner-text");
   const btn = $("summarize-btn");
-  banner.classList.remove("hidden");
-  bannerText.textContent = "Generating structured notes locally with Ollama...";
-  btn.disabled = true;
+  const onScreen = state.selectedMeeting?.id === meetingId;
+  if (onScreen) {
+    banner.classList.remove("hidden");
+    bannerText.textContent = "Generating structured notes locally with Ollama...";
+    btn.disabled = true;
+  }
 
   let streamed = "";
   try {
@@ -691,8 +721,9 @@ async function runSummarize(meetingId, extraOpts = {}) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        template: $("detail-template-select").value,
-        custom_instructions: $("custom-instructions-input").value,
+        // Otherwise the meeting's own template, not the one of whatever is open
+        template: onScreen ? $("detail-template-select").value : null,
+        custom_instructions: onScreen ? $("custom-instructions-input").value : "",
         auto_title: !!extraOpts.auto_title,
       }),
     });
@@ -854,6 +885,9 @@ async function openSettingsModal() {
   $("set-save-audio").checked = !!s.save_audio;
   $("set-whisper-device").value = s.whisper_device;
   $("set-whisper-lang").value = s.whisper_language;
+  $("set-chinese-script").value = s.chinese_script;
+  renderSpokenLanguages(s.spoken_languages || []);
+  loadSpeakerList();
   $("set-vad-threshold").value = String(s.vad_threshold);
   $("vad-val-label").textContent = String(s.vad_threshold);
   $("set-ollama-url").value = s.ollama_url;
@@ -893,6 +927,8 @@ async function saveSettingsFromModal() {
     whisper_model: $("set-whisper-model").value,
     whisper_device: $("set-whisper-device").value,
     whisper_language: $("set-whisper-lang").value,
+    spoken_languages: selectedSpokenLanguages(),
+    chinese_script: $("set-chinese-script").value,
     vad_threshold: Number($("set-vad-threshold").value),
     ollama_url: $("set-ollama-url").value.trim() || "http://127.0.0.1:11434",
     ollama_model: $("set-ollama-model").value,
@@ -921,6 +957,8 @@ async function saveSettingsFromModal() {
 
 // --- Event Listeners ---
 function bindEvents() {
+  bindSpeakerEvents();
+
   // Theme toggle
   const savedTheme = localStorage.getItem("echo_theme") || "dark";
   document.documentElement.setAttribute("data-theme", savedTheme);
@@ -949,7 +987,7 @@ function bindEvents() {
     const file = e.target.files?.[0];
     if (!file) return;
     e.target.value = "";
-    showToast(`Transcribing "${file.name}" locally with Whisper...`);
+    showToast(`Importing "${file.name}"...`);
     const form = new FormData();
     form.append("file", file);
     try {
@@ -957,13 +995,11 @@ function bindEvents() {
         `/api/meetings/import-audio?template=${encodeURIComponent($("rec-template-select").value)}`,
         { method: "POST", body: form }
       );
+      if (state.settings?.auto_summarize) queueAutoSummary(rec.id, { auto_title: false });
       await loadMeetings($("search-input").value);
       await openMeeting(rec.id);
-      if (state.settings?.auto_summarize && rec.transcript.length > 0) {
-        await runSummarize(rec.id, { auto_title: false });
-      } else {
-        showToast("Audio transcribed and saved!", "success");
-      }
+      showToast("Audio imported. Transcribing locally...", "success");
+      await runQueuedSummary(rec.id);
     } catch (err) {
       showToast(`Import failed: ${err.message}`, "error");
     }
@@ -1073,7 +1109,7 @@ function bindEvents() {
   $("delete-meeting-btn").addEventListener("click", async () => {
     const m = state.selectedMeeting;
     if (!m) return;
-    if (!confirm(`Delete "${m.title}" and its Markdown file permanently?`)) return;
+    if (!confirm(`Delete "${m.title}" and its Markdown file permanently? Any saved recording of it is deleted too.`)) return;
     try {
       await api(`/api/meetings/${m.id}`, { method: "DELETE" });
       state.selectedMeeting = null;

@@ -5,9 +5,11 @@ import json
 import logging
 import os
 import queue
+import re
 import subprocess
 import tempfile
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -18,12 +20,23 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .audio_capture import AudioChunk, DualAudioCapture, list_audio_devices
+from .audio_capture import (
+    TARGET_SAMPLE_RATE,
+    AlignedWavWriter,
+    AudioChunk,
+    DualAudioCapture,
+    list_audio_devices,
+)
 from .config import PROJECT_ROOT, AppSettings, load_settings, save_settings
+from .diarize_process import IsolatedSpeakers
+from .redo import RedoQueue, audio_path, delete_audio, existing_audio, set_redo_state
+from .speakers import VoiceStore
 from .storage import (
     MarkdownStorage,
     MeetingRecord,
+    Sidecar,
     TranscriptSegment,
+    clean_name,
     generate_meeting_id,
 )
 from .summarizer import NOTE_TEMPLATES, OllamaSummarizer
@@ -40,6 +53,11 @@ logging.basicConfig(
 logger = logging.getLogger("echo_notes.main")
 
 FRONTEND_DIR = PROJECT_ROOT / "frontend"
+MODELS_DIR = PROJECT_ROOT / "models"
+# How long Stop waits for the last live lines before saving without them
+STOP_WAIT_SECONDS = 3.0
+# Names that stand for "nobody in particular" and are never remembered as a person
+_GENERIC_NAME_RE = re.compile(r"speaker \d+|you|system audio|audio|transcript", re.IGNORECASE)
 
 app = FastAPI(title="Echo Notes", version="1.0.0")
 app.add_middleware(
@@ -89,12 +107,48 @@ class TranscriptImportRequest(BaseModel):
     template: str = "meeting"
 
 
+class SpeakerNameRequest(BaseModel):
+    label: str
+    name: str = ""
+    is_me: bool = False
+
+
+class SpeakerRenameRequest(BaseModel):
+    name: str
+
+
+class LiveSession:
+    """One recording: its meeting and the live transcription feeding it."""
+
+    def __init__(self, meeting: MeetingRecord) -> None:
+        self.meeting = meeting
+        self.chunks: queue.Queue[Optional[AudioChunk]] = queue.Queue()
+        self.lock = threading.Lock()  # guards meeting.transcript
+        self.pending = 0
+        self.thread: Optional[threading.Thread] = None
+
+    def snapshot(self) -> MeetingRecord:
+        with self.lock:
+            return self.meeting.model_copy(update={"transcript": list(self.meeting.transcript)})
+
+
 class AppState:
-    def __init__(self) -> None:
+    def __init__(self, transcriber=None, speakers=None) -> None:
         self.settings: AppSettings = load_settings()
         self.storage = MarkdownStorage(self.settings.notes_dir)
-        self.transcriber = WhisperTranscriber()
+        self.transcriber = transcriber or WhisperTranscriber()
+        self.speakers = speakers or IsolatedSpeakers(MODELS_DIR)
         self.summarizer = OllamaSummarizer(self.settings.ollama_url)
+        self._voice_store: Optional[tuple[Path, VoiceStore]] = None
+        self.redo = RedoQueue(
+            storage=self.storage,
+            transcriber=self.transcriber,
+            speakers=self.speakers,
+            get_store=self.voice_store,
+            get_settings=lambda: self.settings,
+            notify=self._notify_redo,
+            on_idle=self.release_transcriber,
+        )
 
         self.loop: Optional[asyncio.AbstractEventLoop] = None
         self.ws_clients: set[WebSocket] = set()
@@ -102,11 +156,55 @@ class AppState:
         # Live recording state
         self.is_recording: bool = False
         self.capture: Optional[DualAudioCapture] = None
-        self.current_meeting: Optional[MeetingRecord] = None
-        self.chunk_queue: queue.Queue[Optional[AudioChunk]] = queue.Queue()
-        self.transcribe_thread: Optional[threading.Thread] = None
-        self.pending_chunks: int = 0
+        self.session: Optional[LiveSession] = None
         self.recording_warnings: list[str] = []
+        # Stopped recordings whose rough transcript is not complete yet
+        self.finalizing: set[str] = set()
+        self._finalized = threading.Condition()
+
+    @property
+    def current_meeting(self) -> Optional[MeetingRecord]:
+        return self.session.meeting if self.session else None
+
+    @property
+    def pending_chunks(self) -> int:
+        return self.session.pending if self.session else 0
+
+    def voice_store(self) -> VoiceStore:
+        with self.storage.lock:
+            path = Path(self.storage.notes_dir) / "speakers.json"
+            if self._voice_store is None or self._voice_store[0] != path:
+                self._voice_store = (path, VoiceStore(path))
+            return self._voice_store[1]
+
+    def is_busy(self) -> bool:
+        """Recording, or still working on a recording."""
+        return self.is_recording or bool(self.finalizing) or not self.redo.is_idle()
+
+    def release_transcriber(self) -> None:
+        """Free graphics memory for the summarizer, unless speech work is waiting for the model."""
+        if not self.is_busy():
+            self.transcriber.unload()
+
+    def meeting_payload(self, meeting: MeetingRecord) -> dict:
+        notes_dir = self.storage.notes_dir
+        with self.storage.lock:
+            sidecar = Sidecar(notes_dir, meeting.id).load()
+        data = meeting.model_dump()
+        data["redo"] = sidecar.get("redo")
+        data["suggestions"] = sidecar.get("suggestions") or {}
+        data["has_audio"] = bool(existing_audio(notes_dir, meeting.id))
+        return data
+
+    def _notify_redo(self, meeting_id: str, stage: str, progress: float) -> None:
+        self.broadcast_threadsafe(
+            {
+                "type": "redo",
+                "meeting_id": meeting_id,
+                "stage": stage,
+                "progress": round(progress, 3),
+            }
+        )
 
     def broadcast_threadsafe(self, payload: dict) -> None:
         if not self.loop or not self.ws_clients:
@@ -126,16 +224,18 @@ class AppState:
         for ws in dead:
             self.ws_clients.discard(ws)
 
-    def _transcribe_worker(self) -> None:
+    def _transcribe_worker(self, session: LiveSession) -> None:
+        def _tell(payload: dict) -> None:
+            # A stopped recording finishing its last chunks must not show up in a new one
+            if self.session is session:
+                self.broadcast_threadsafe(payload)
+
         while True:
-            chunk = self.chunk_queue.get()
+            chunk = session.chunks.get()
             if chunk is None:
-                self.chunk_queue.task_done()
                 break
             try:
-                self.broadcast_threadsafe(
-                    {"type": "transcribing", "pending": self.pending_chunks}
-                )
+                _tell({"type": "transcribing", "pending": session.pending})
                 text, lang = self.transcriber.transcribe_block(
                     chunk.audio,
                     allowed=allowed_languages(
@@ -145,7 +245,7 @@ class AppState:
                     model_name=self.settings.whisper_model,
                     device_pref=self.settings.whisper_device,
                 )
-                if text and self.current_meeting is not None:
+                if text:
                     seg = TranscriptSegment(
                         timestamp=chunk.timestamp,
                         source=chunk.source,
@@ -153,22 +253,80 @@ class AppState:
                         text=text,
                         lang=lang,
                     )
-                    self.current_meeting.transcript.append(seg)
-                    self.current_meeting.transcript.sort(key=lambda s: s.timestamp)
-                    self.broadcast_threadsafe(
-                        {"type": "segment", "segment": seg.model_dump()}
-                    )
+                    with session.lock:
+                        session.meeting.transcript.append(seg)
+                        session.meeting.transcript.sort(key=lambda s: s.timestamp)
+                    _tell({"type": "segment", "segment": seg.model_dump()})
             except Exception as exc:
                 logger.exception("Chunk transcription failed: %s", exc)
-                self.broadcast_threadsafe(
-                    {"type": "warning", "message": f"Transcription error: {exc}"}
-                )
+                _tell({"type": "warning", "message": f"Transcription error: {exc}"})
             finally:
-                self.pending_chunks = max(0, self.pending_chunks - 1)
-                self.broadcast_threadsafe(
-                    {"type": "transcribing", "pending": self.pending_chunks}
-                )
-                self.chunk_queue.task_done()
+                session.pending = max(0, session.pending - 1)
+                _tell({"type": "transcribing", "pending": session.pending})
+
+    def take_recording(self) -> tuple[LiveSession, DualAudioCapture]:
+        """Detach the running recording, so a new one can start while this one is saved."""
+        session, capture = self.session, self.capture
+        self.session = None
+        self.capture = None
+        self.is_recording = False
+        with self._finalized:
+            self.finalizing.add(session.meeting.id)
+        return session, capture
+
+    def finish_recording(
+        self, session: LiveSession, capture: DualAudioCapture, queue_redo: bool = True
+    ) -> MeetingRecord:
+        """Save the rough transcript, then hand the meeting to the accurate pass."""
+        try:
+            duration = capture.stop()
+        except Exception:
+            logger.exception("Could not stop audio capture cleanly")
+            duration = round(capture.elapsed_seconds, 1)
+        session.chunks.put(None)
+        session.meeting.duration_seconds = duration
+        session.thread.join(STOP_WAIT_SECONDS)
+        late = session.thread.is_alive()
+
+        try:
+            with self.storage.lock:
+                saved = self.storage.save(session.snapshot())
+                set_redo_state(self.storage.notes_dir, saved.id, "pending")
+        except Exception:
+            self._done_finalizing(session.meeting.id)
+            raise
+
+        def _finalize() -> None:
+            try:
+                if late:
+                    session.thread.join()
+                    with self.storage.lock:
+                        current = self.storage.get(saved.id)
+                        if current is None:
+                            return
+                        current.transcript = session.snapshot().transcript
+                        self.storage.save(current)
+                if queue_redo:
+                    self.redo.add(saved.id)
+            except Exception:
+                logger.exception("Could not finish saving %s", saved.id)
+            finally:
+                self._done_finalizing(saved.id)
+
+        if late:
+            threading.Thread(target=_finalize, name="finalize", daemon=True).start()
+        else:
+            _finalize()
+        return saved
+
+    def _done_finalizing(self, meeting_id: str) -> None:
+        with self._finalized:
+            self.finalizing.discard(meeting_id)
+            self._finalized.notify_all()
+
+    def wait_finalized(self, timeout: Optional[float] = None) -> bool:
+        with self._finalized:
+            return self._finalized.wait_for(lambda: not self.finalizing, timeout)
 
 
 state = AppState()
@@ -186,6 +344,7 @@ async def on_startup() -> None:
                 save_settings(state.settings)
 
     asyncio.create_task(_init_services())
+    state.redo.resume_pending()
 
 
 @app.get("/")
@@ -235,9 +394,17 @@ async def get_settings():
 
 @app.put("/api/settings")
 async def update_settings(new_settings: AppSettings):
+    moved = Path(new_settings.notes_dir) != Path(state.storage.notes_dir)
+    if moved and state.is_busy():
+        raise HTTPException(
+            status_code=409,
+            detail="Change the notes folder after the recording and its accurate pass finish.",
+        )
     state.settings = save_settings(new_settings)
     state.storage.set_notes_dir(state.settings.notes_dir)
     state.summarizer.set_base_url(state.settings.ollama_url)
+    if moved:
+        state.redo.resume_pending()
     return state.settings.model_dump()
 
 
@@ -267,7 +434,7 @@ async def get_recording_status():
         "elapsed": round(state.capture.elapsed_seconds, 1) if state.capture else 0.0,
         "pending_chunks": state.pending_chunks,
         "warnings": state.recording_warnings,
-        "meeting": state.current_meeting.model_dump() if state.current_meeting else None,
+        "meeting": state.session.snapshot().model_dump() if state.session else None,
     }
 
 
@@ -303,14 +470,13 @@ async def start_recording(req: RecordingStartRequest):
     title = req.title.strip() or f"Meeting — {now.strftime('%b %d, %I:%M %p')}"
     template = req.template or state.settings.default_template
 
-    audio_paths: Optional[dict[str, Path]] = None
-    if state.settings.save_audio:
-        audio_dir = Path(state.settings.notes_dir) / "audio"
-        audio_paths = {
-            source: audio_dir / f"{meeting_id}-{source}.wav" for source in ("system", "mic")
-        }
+    # Always recorded: the accurate pass works from it. "Keep audio" only decides what happens after.
+    audio_paths = {
+        source: audio_path(state.storage.notes_dir, meeting_id, source)
+        for source in ("system", "mic")
+    }
 
-    state.current_meeting = MeetingRecord(
+    meeting = MeetingRecord(
         id=meeting_id,
         title=title,
         created_at=now.isoformat(timespec="seconds"),
@@ -321,13 +487,11 @@ async def start_recording(req: RecordingStartRequest):
         sources=[],
     )
 
-    # Clear queue and start transcriber worker thread
-    state.chunk_queue = queue.Queue()
-    state.pending_chunks = 0
-    state.transcribe_thread = threading.Thread(
-        target=state._transcribe_worker, name="whisper-worker", daemon=True
+    session = LiveSession(meeting)
+    session.thread = threading.Thread(
+        target=state._transcribe_worker, args=(session,), name="whisper-worker", daemon=True
     )
-    state.transcribe_thread.start()
+    session.thread.start()
 
     # Preload Whisper in background so first chunk transcribes immediately
     threading.Thread(
@@ -338,8 +502,8 @@ async def start_recording(req: RecordingStartRequest):
     ).start()
 
     def _on_chunk(chunk: AudioChunk):
-        state.pending_chunks += 1
-        state.chunk_queue.put(chunk)
+        session.pending += 1
+        session.chunks.put(chunk)
 
     def _on_levels(sys_lvl: float, mic_lvl: float, elapsed: float):
         state.broadcast_threadsafe(
@@ -366,29 +530,28 @@ async def start_recording(req: RecordingStartRequest):
     try:
         capture.start()
     except Exception as exc:
-        state.chunk_queue.put(None)
-        state.current_meeting = None
+        session.chunks.put(None)
         raise HTTPException(status_code=500, detail=str(exc))
 
+    meeting.sources = list(capture.active_sources)
+    meeting.audio_file = str(audio_paths[capture.active_sources[0]])
+    state.session = session
     state.capture = capture
     state.is_recording = True
     state.recording_warnings = list(capture.warnings)
-    state.current_meeting.sources = list(capture.active_sources)
-    if audio_paths:
-        state.current_meeting.audio_file = str(audio_paths[capture.active_sources[0]])
 
     await state.broadcast(
         {
             "type": "status",
             "recording": True,
             "paused": False,
-            "meeting": state.current_meeting.model_dump(),
+            "meeting": meeting.model_dump(),
             "warnings": state.recording_warnings,
         }
     )
     return {
         "recording": True,
-        "meeting": state.current_meeting.model_dump(),
+        "meeting": meeting.model_dump(),
         "warnings": state.recording_warnings,
     }
 
@@ -423,33 +586,19 @@ async def stop_recording():
     if not state.is_recording or not state.capture or not state.current_meeting:
         raise HTTPException(status_code=400, detail="No active recording.")
 
-    capture = state.capture
-    state.capture = None
-    state.is_recording = False
-
-    duration = await asyncio.to_thread(capture.stop)
-    state.current_meeting.duration_seconds = duration
-
-    # Wait for remaining queued audio chunks to finish transcribing
-    state.chunk_queue.put(None)
-    if state.transcribe_thread and state.transcribe_thread.is_alive():
-        await asyncio.to_thread(state.transcribe_thread.join, 45.0)
-
-    # Free Whisper GPU VRAM so local Ollama gets full GPU acceleration for summarization
-    state.transcriber.unload()
-
-    meeting = state.storage.save(state.current_meeting)
-    state.current_meeting = None
+    session, capture = state.take_recording()
+    meeting = await asyncio.to_thread(state.finish_recording, session, capture)
 
     await state.broadcast(
         {
             "type": "status",
-            "recording": False,
-            "paused": False,
+            # A new recording may have started while this one was being saved
+            "recording": state.is_recording,
+            "paused": state.capture.is_paused if state.capture else False,
             "saved_meeting_id": meeting.id,
         }
     )
-    return meeting.model_dump()
+    return state.meeting_payload(meeting)
 
 
 @app.get("/api/meetings")
@@ -462,33 +611,132 @@ async def get_meeting(meeting_id: str):
     rec = state.storage.get(meeting_id)
     if not rec:
         raise HTTPException(status_code=404, detail="Meeting not found.")
-    return rec.model_dump()
+    return state.meeting_payload(rec)
 
 
 @app.put("/api/meetings/{meeting_id}")
 async def update_meeting(meeting_id: str, req: MeetingUpdateRequest):
-    rec = state.storage.get(meeting_id)
-    if not rec:
-        raise HTTPException(status_code=404, detail="Meeting not found.")
-    if req.title is not None and req.title.strip():
-        rec.title = req.title.strip()
-    if req.notes is not None:
-        rec.notes = req.notes
-    if req.jottings is not None:
-        rec.jottings = req.jottings
-    if req.tags is not None:
-        rec.tags = req.tags
-    if req.template is not None:
-        rec.template = req.template
-    saved = state.storage.save(rec)
-    return saved.model_dump()
+    with state.storage.lock:
+        rec = state.storage.get(meeting_id)
+        if not rec:
+            raise HTTPException(status_code=404, detail="Meeting not found.")
+        if req.title is not None and req.title.strip():
+            rec.title = req.title.strip()
+        if req.notes is not None:
+            rec.notes = req.notes
+        if req.jottings is not None:
+            rec.jottings = req.jottings
+        if req.tags is not None:
+            rec.tags = req.tags
+        if req.template is not None:
+            rec.template = req.template
+        saved = state.storage.save(rec)
+    return state.meeting_payload(saved)
 
 
 @app.delete("/api/meetings/{meeting_id}")
 async def delete_meeting(meeting_id: str):
-    ok = state.storage.delete(meeting_id)
-    if not ok:
+    with state.storage.lock:
+        if not state.storage.delete(meeting_id):
+            raise HTTPException(status_code=404, detail="Meeting not found.")
+        Sidecar(state.storage.notes_dir, meeting_id).delete()
+    state.redo.forget(meeting_id)
+    delete_audio(state.storage.notes_dir, meeting_id)
+    return {"deleted": True}
+
+
+@app.post("/api/meetings/{meeting_id}/redo")
+async def redo_meeting(meeting_id: str):
+    rec = state.storage.get(meeting_id)
+    if not rec:
         raise HTTPException(status_code=404, detail="Meeting not found.")
+    if not existing_audio(state.storage.notes_dir, meeting_id):
+        raise HTTPException(status_code=400, detail="This meeting has no saved audio.")
+    state.redo.add(meeting_id)
+    return state.meeting_payload(rec)
+
+
+@app.post("/api/meetings/{meeting_id}/speakers")
+async def name_speaker(meeting_id: str, req: SpeakerNameRequest):
+    """Name a speaker label in one meeting, and remember the voice behind it."""
+    with state.storage.lock:
+        rec = state.storage.get(meeting_id)
+        if not rec:
+            raise HTTPException(status_code=404, detail="Meeting not found.")
+        sidecar = Sidecar(state.storage.notes_dir, meeting_id)
+        data = sidecar.load()
+        if (data.get("redo") or {}).get("state") == "pending":
+            raise HTTPException(
+                status_code=409, detail="Name speakers after the accurate pass finishes."
+            )
+        lines = [s for s in rec.transcript if s.speaker == req.label]
+        if not lines:
+            raise HTTPException(status_code=404, detail="No such speaker in this meeting.")
+
+        store = state.voice_store()
+        name = clean_name(req.name)
+        if not name and req.is_me:
+            name = store.me() or "You"
+        if not name:
+            raise HTTPException(status_code=400, detail="Enter a name.")
+
+        is_me = req.is_me
+        voices = data.get("voices") or {}
+        embedding = voices.pop(req.label, None)
+        # Correcting a name typed here a moment ago must not leave the typo behind as a person
+        taught = set(data.get("taught") or [])
+        if req.label in taught and name.lower() != req.label.lower():
+            for person in store.list():
+                if person["name"].lower() == req.label.lower() and person["samples"] <= 1:
+                    is_me = is_me or person["is_me"]
+                    store.forget(person["id"])
+            taught.discard(req.label)
+
+        if is_me or (embedding and not _GENERIC_NAME_RE.fullmatch(name)):
+            known = any(p["name"].lower() == name.lower() for p in store.list())
+            store.remember(name, embedding or [], is_me=is_me)
+            if embedding and not known:
+                taught.add(name)
+
+        for line in lines:
+            line.speaker = name
+        saved = state.storage.save(rec)
+
+        if data:
+            if embedding:
+                voices[name] = embedding
+            data["voices"] = voices
+            data["taught"] = sorted(taught)
+            data.get("suggestions", {}).pop(req.label, None)
+            sidecar.save(data)
+    return state.meeting_payload(saved)
+
+
+@app.get("/api/speakers")
+async def list_speakers():
+    with state.storage.lock:
+        return state.voice_store().list()
+
+
+@app.put("/api/speakers/{speaker_id}")
+async def rename_speaker(speaker_id: str, req: SpeakerRenameRequest):
+    name = clean_name(req.name)
+    if not name:
+        raise HTTPException(status_code=400, detail="Enter a name.")
+    with state.storage.lock:
+        store = state.voice_store()
+        if any(p["name"].lower() == name.lower() and p["id"] != speaker_id for p in store.list()):
+            raise HTTPException(status_code=409, detail="Another person already has that name.")
+        if not store.rename(speaker_id, name):
+            raise HTTPException(status_code=404, detail="Speaker not found.")
+        return store.list()
+
+
+@app.delete("/api/speakers/{speaker_id}")
+async def forget_speaker(speaker_id: str):
+    with state.storage.lock:
+        if not state.voice_store().forget(speaker_id):
+            raise HTTPException(status_code=404, detail="Speaker not found.")
     return {"deleted": True}
 
 
@@ -499,8 +747,7 @@ async def summarize_meeting(meeting_id: str, req: SummarizeRequest):
         raise HTTPException(status_code=404, detail="Meeting not found.")
 
     # Ensure Whisper isn't holding GPU VRAM while Ollama summarizes
-    if not state.is_recording:
-        state.transcriber.unload()
+    await asyncio.to_thread(state.release_transcriber)
 
     ollama_status = await state.summarizer.ensure_running()
     if not ollama_status["connected"]:
@@ -517,6 +764,8 @@ async def summarize_meeting(meeting_id: str, req: SummarizeRequest):
 
     async def _event_stream():
         full_notes: list[str] = []
+        old_title = rec.title
+        new_title = ""
         try:
             # Optional smart title generation when title is still default timestamp
             if req.auto_title and rec.title.startswith("Meeting —") and rec.transcript:
@@ -525,7 +774,6 @@ async def summarize_meeting(meeting_id: str, req: SummarizeRequest):
                     model, transcript_text, fallback=rec.title
                 )
                 if new_title and new_title != rec.title:
-                    rec.title = new_title
                     yield f"data: {json.dumps({'type': 'title', 'title': new_title})}\n\n"
 
             async for token in state.summarizer.stream_notes(
@@ -538,11 +786,19 @@ async def summarize_meeting(meeting_id: str, req: SummarizeRequest):
                 full_notes.append(token)
                 yield f"data: {json.dumps({'type': 'token', 'token': token})}\n\n"
 
-            rec.notes = "".join(full_notes).strip()
-            rec.template = template_id
-            rec.model = model
-            saved = state.storage.save(rec)
-            yield f"data: {json.dumps({'type': 'done', 'meeting': saved.model_dump()})}\n\n"
+            # Read again: the accurate pass may have replaced the transcript while this ran
+            with state.storage.lock:
+                current = state.storage.get(meeting_id)
+                if current is None:
+                    raise RuntimeError("The meeting was deleted.")
+                current.notes = "".join(full_notes).strip()
+                current.template = template_id
+                current.model = model
+                if new_title and current.title == old_title:
+                    current.title = new_title
+                saved = state.storage.save(current)
+            payload = {"type": "done", "meeting": state.meeting_payload(saved)}
+            yield f"data: {json.dumps(payload)}\n\n"
         except Exception as exc:
             logger.exception("Summarization stream error")
             yield f"data: {json.dumps({'type': 'error', 'error': str(exc)})}\n\n"
@@ -557,8 +813,7 @@ async def ask_meeting(meeting_id: str, req: AskRequest):
         raise HTTPException(status_code=404, detail="Meeting not found.")
 
     # Ensure Whisper isn't holding GPU VRAM while Ollama summarizes
-    if not state.is_recording:
-        state.transcriber.unload()
+    await asyncio.to_thread(state.release_transcriber)
 
     ollama_status = await state.summarizer.ensure_running()
     if not ollama_status["connected"]:
@@ -594,27 +849,27 @@ async def import_audio_file(file: UploadFile = File(...), template: str = "meeti
         tmp_path = tmp.name
 
     try:
-        segments_raw, duration = await asyncio.to_thread(
-            state.transcriber.transcribe_audio_file,
-            tmp_path,
-            state.settings.whisper_model,
-            state.settings.whisper_device,
-            state.settings.whisper_language,
-            allowed=state.settings.spoken_languages,
-            script=state.settings.chinese_script,
+        audio, duration = await asyncio.to_thread(
+            state.transcriber._decode_audio_file_16k, tmp_path
         )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Could not read audio from this file: {exc}")
     finally:
-        if not state.is_recording:
-            state.transcriber.unload()
         try:
             os.unlink(tmp_path)
         except Exception:
             pass
+    if audio.size == 0:
+        raise HTTPException(status_code=400, detail="This file has no audio in it.")
 
     now = datetime.now()
+    meeting_id = generate_meeting_id()
+    wav_path = audio_path(state.storage.notes_dir, meeting_id, "file")
+    await asyncio.to_thread(_write_wav, wav_path, audio)
+
     stem = Path(file.filename or "Imported Audio").stem.replace("_", " ").replace("-", " ").strip()
     rec = MeetingRecord(
-        id=generate_meeting_id(),
+        id=meeting_id,
         title=stem or f"Imported Audio — {now.strftime('%b %d')}",
         created_at=now.isoformat(timespec="seconds"),
         duration_seconds=round(duration, 1),
@@ -622,10 +877,19 @@ async def import_audio_file(file: UploadFile = File(...), template: str = "meeti
         model=state.settings.ollama_model,
         whisper_model=state.settings.whisper_model,
         sources=["file"],
-        transcript=[TranscriptSegment(**s) for s in segments_raw],
+        audio_file=str(wav_path),
     )
     saved = state.storage.save(rec)
-    return saved.model_dump()
+    state.redo.add(saved.id)
+    return state.meeting_payload(saved)
+
+
+def _write_wav(path: Path, audio) -> None:
+    writer = AlignedWavWriter(path)
+    try:
+        writer.write(audio, audio.size / TARGET_SAMPLE_RATE)
+    finally:
+        writer.close()
 
 
 @app.post("/api/meetings/from-transcript")
@@ -678,21 +942,21 @@ async def open_meeting_file(meeting_id: str):
     return {"opened": rec.file_path}
 
 
+def _exit_soon() -> None:
+    time.sleep(0.3)
+    os._exit(0)
+
+
 @app.post("/api/system/shutdown")
 async def shutdown_server():
     """Cleanly stop any active recording and shut down the background headless server."""
     if state.is_recording and state.capture:
+        # Saved now; the accurate pass runs at the next launch
+        session, capture = state.take_recording()
         try:
-            state.capture.stop()
+            await asyncio.to_thread(state.finish_recording, session, capture, False)
         except Exception:
-            pass
-    state.transcriber.unload()
-
-    def _exit_soon():
-        import time
-
-        time.sleep(0.3)
-        os._exit(0)
+            logger.exception("Could not save the recording while quitting")
 
     threading.Thread(target=_exit_soon, daemon=True).start()
     return {"shutting_down": True}
@@ -712,7 +976,7 @@ async def websocket_live(ws: WebSocket):
                     "paused": state.capture.is_paused if state.capture else False,
                     "elapsed": round(state.capture.elapsed_seconds, 1) if state.capture else 0.0,
                     "pending_chunks": state.pending_chunks,
-                    "meeting": state.current_meeting.model_dump() if state.current_meeting else None,
+                    "meeting": state.session.snapshot().model_dump() if state.session else None,
                 }
             )
         )

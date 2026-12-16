@@ -1289,6 +1289,57 @@ select:focus, .input-sm:focus {
 .toast-error { border-color: var(--danger); }
 .toast-success { border-color: var(--success); }
 
+/* SPEAKERS & ACCURATE PASS */
+.redo-banner-text {
+  flex: 1;
+}
+
+.speaker-btn {
+  border: none;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.speaker-btn:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.speaker-btn:disabled {
+  cursor: default;
+}
+
+.speaker-suggestion {
+  color: var(--warning);
+  font-size: 11px;
+}
+
+.dialog-card {
+  max-width: 400px;
+}
+
+.checkbox-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.speakers-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.speaker-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.speaker-row input {
+  flex: 1;
+  min-width: 0;
+}
+
 @media (max-width: 960px) {
   .app-shell { grid-template-columns: 240px 1fr; }
   .audio-sources-grid, .live-split { grid-template-columns: 1fr; }

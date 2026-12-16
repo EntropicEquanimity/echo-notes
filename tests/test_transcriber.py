@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from types import SimpleNamespace
 
 import numpy as np
@@ -126,3 +127,30 @@ def test_old_config_upgrades(tmp_path, monkeypatch):
     saved["whisper_model"] = "medium"
     path.write_text(json.dumps(saved), encoding="utf-8")
     assert config.load_settings().whisper_model == "medium"
+
+
+def test_unload_cannot_pull_the_model_from_a_running_block(monkeypatch):
+    started, release = threading.Event(), threading.Event()
+
+    class SlowModel(FakeModel):
+        def detect_language(self, audio):
+            started.set()
+            release.wait(5)
+            return super().detect_language(audio)
+
+    transcriber = _transcriber(monkeypatch, SlowModel([("en", 0.9)]))
+    results: list = []
+    worker = threading.Thread(target=lambda: results.append(_block(transcriber)))
+    worker.start()
+    assert started.wait(5)
+    unloader = threading.Thread(target=transcriber.unload)
+    unloader.start()
+    unloader.join(0.1)
+    assert unloader.is_alive()
+
+    release.set()
+    worker.join(5)
+    unloader.join(5)
+
+    assert results == [("hello there", "en")]
+    assert transcriber._model is None

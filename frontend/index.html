@@ -220,6 +220,12 @@
           </div>
         </header>
 
+        <div id="redo-banner" class="info-banner hidden" role="status">
+          <span id="redo-banner-spinner" class="spinner-xs"></span>
+          <span id="redo-banner-text" class="redo-banner-text"></span>
+          <button id="redo-retry-btn" class="btn btn-secondary btn-sm hidden">Retry</button>
+        </div>
+
         <div class="tabs-bar">
           <button class="tab-btn active" data-tab="notes">Structured Notes</button>
           <button class="tab-btn" data-tab="transcript">Transcript <span id="detail-seg-badge" class="pill-count">0</span></button>
@@ -273,7 +279,7 @@
             <div class="filter-pills">
               <button class="filter-pill active" data-source="all">All</button>
               <button class="filter-pill" data-source="system">System Audio</button>
-              <button class="filter-pill" data-source="mic">You</button>
+              <button class="filter-pill" data-source="mic">Microphone</button>
             </div>
             <button id="copy-transcript-btn" class="btn btn-ghost btn-sm">Copy Transcript</button>
           </div>
@@ -328,12 +334,13 @@
           </label>
           <label class="checkbox-field">
             <input type="checkbox" id="set-save-audio" />
-            <span>Archive raw WAV audio recordings alongside notes</span>
+            <span>Keep audio (otherwise a recording is deleted once its accurate pass succeeds)</span>
           </label>
         </div>
 
         <div class="settings-section">
           <h3>Speech-to-Text (Local Whisper)</h3>
+          <p class="muted-text">Wear headphones on calls: there is no echo removal, so your speakers would be heard again by the microphone.</p>
           <div class="field-grid">
             <label class="field">
               <span>Whisper Model</span>
@@ -354,6 +361,7 @@
               <select id="set-whisper-lang">
                 <option value="auto">Auto-detect</option>
                 <option value="en">English</option>
+                <option value="tl">Tagalog</option>
                 <option value="es">Spanish</option>
                 <option value="fr">French</option>
                 <option value="de">German</option>
@@ -367,6 +375,17 @@
               <input type="range" id="set-vad-threshold" min="0.002" max="0.03" step="0.001" />
             </label>
           </div>
+          <div class="field">
+            <span>Languages spoken (used by Auto-detect)</span>
+            <div id="set-spoken-languages" class="checkbox-row"></div>
+          </div>
+          <label class="field">
+            <span>Chinese characters</span>
+            <select id="set-chinese-script">
+              <option value="traditional">Traditional (Taiwan)</option>
+              <option value="simplified">Simplified</option>
+            </select>
+          </label>
           <div class="inline-action-row">
             <button id="preload-whisper-btn" class="btn btn-secondary btn-sm">Download / Warm Up Whisper Model</button>
             <span id="whisper-preload-msg" class="muted-text"></span>
@@ -395,6 +414,12 @@
           </div>
         </div>
 
+        <div class="settings-section">
+          <h3>Speakers</h3>
+          <p class="muted-text">Voice fingerprints are stored only on this PC, in the notes folder. Changes here apply at once.</p>
+          <div id="speakers-list" class="speakers-list"></div>
+        </div>
+
         <div class="settings-section roadmap-section">
           <div class="roadmap-badge">Future Extension Ready</div>
           <p class="muted-text">
@@ -409,9 +434,37 @@
     </div>
   </div>
 
+  <!-- SPEAKER NAMING -->
+  <div id="speaker-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <form id="speaker-form" class="modal-card dialog-card" autocomplete="off">
+      <div class="modal-header">
+        <h2>Name this speaker</h2>
+        <button type="button" id="close-speaker-btn" class="icon-btn" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted-text">Renames every line labelled <strong id="speaker-current"></strong> in this meeting.</p>
+        <button type="button" id="speaker-suggestion-btn" class="btn btn-secondary btn-sm hidden"></button>
+        <label class="field">
+          <span>Name</span>
+          <input type="text" id="speaker-name-input" list="known-speakers" maxlength="60" />
+          <datalist id="known-speakers"></datalist>
+        </label>
+        <label class="checkbox-field">
+          <input type="checkbox" id="speaker-is-me" />
+          <span>This is me</span>
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="cancel-speaker-btn" class="btn btn-ghost">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save</button>
+      </div>
+    </form>
+  </div>
+
   <!-- Toast Container -->
   <div id="toast-container" class="toast-container"></div>
 
+  <script src="/static/speakers.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

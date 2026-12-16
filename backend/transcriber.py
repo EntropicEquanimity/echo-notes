@@ -138,7 +138,8 @@ _register_nvidia_dll_paths()
 
 class WhisperTranscriber:
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        # Reentrant, so loading and decoding happen under one hold and unload() cannot come between
+        self._lock = threading.RLock()
         self._model = None
         self._model_name: Optional[str] = None
         self._device_used: str = "unloaded"
@@ -261,9 +262,8 @@ class WhisperTranscriber:
         if audio_16k.size < 3200:  # < 0.2s
             return "", ""
 
-        self.ensure_loaded(model_name, device_pref)
-
         with self._lock:
+            self.ensure_loaded(model_name, device_pref)
             assert self._model is not None
             if model_name.endswith(".en"):
                 lang = "en"

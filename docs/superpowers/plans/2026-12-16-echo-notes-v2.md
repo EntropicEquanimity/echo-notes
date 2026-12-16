@@ -33,10 +33,10 @@
 
 ### Task 0: Repository and dependencies (coordinator)
 
-- [ ] `.gitignore`: `.venv/`, `__pycache__/`, `.pytest_cache/`, `config.json`, `*.log`, `*.wav`, `audio/`, `.echo/`, `speakers.json`, `models/`.
-- [ ] `git init -b main`, repo-local `user.email` set to the GitHub no-reply address, baseline commit of the existing code and docs.
-- [ ] Add `sherpa-onnx==2.0.4`, `opencc-python-reimplemented`, `python-docx`, `fpdf2` to `requirements.txt`; `pytest` to `requirements-dev.txt`; install.
-- [ ] `scripts/download_models.py`: fetches into `models/` (skip if present) `sherpa-onnx-pyannote-segmentation-3-0.tar.bz2` (release `speaker-segmentation-models`) and `3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx` (release `speaker-recongition-models`) from `k2-fsa/sherpa-onnx`, and `large-v3-turbo` through `faster_whisper.download_model`.
+- [x] `.gitignore`: `.venv/`, `__pycache__/`, `.pytest_cache/`, `config.json`, `*.log`, `*.wav`, `audio/`, `.echo/`, `speakers.json`, `models/`.
+- [x] `git init -b main`, repo-local `user.email` set to the GitHub no-reply address, baseline commit of the existing code and docs.
+- [x] Add `sherpa-onnx==2.0.4`, `opencc-python-reimplemented`, `python-docx`, `fpdf2` to `requirements.txt`; `pytest` to `requirements-dev.txt`; install.
+- [x] `scripts/download_models.py`: fetches into `models/` (skip if present) `sherpa-onnx-pyannote-segmentation-3-0.tar.bz2` (release `speaker-segmentation-models`) and `3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx` (release `speaker-recongition-models`) from `k2-fsa/sherpa-onnx`, and `large-v3-turbo` through `faster_whisper.download_model`.
 
 ### Task 1: Audio capture
 
@@ -47,8 +47,8 @@
 - `DualAudioCapture(..., audio_paths: dict[str, Path] | None)` replaces `wav_output_path`; keys `"system"`, `"mic"`.
 - `StreamResampler(channels: int, sample_rate: int).push(pcm: bytes) -> np.ndarray`, one per stream, keeping filter state (PyAV `AudioResampler`).
 
-- [ ] Tests: `test_writer_pads_gap` (1 s at elapsed 1.0, then 1 s at elapsed 10.0 gives a 10 s file, ±0.1 s, zeros between); `test_resampler_is_continuous` (a 440 Hz 48 kHz sine pushed in 100 ms packets matches the one-shot result, max abs difference < 0.01); `test_long_speech_cuts_at_quiet_point` (speech past `max_chunk_duration` with a 0.2 s dip 2 s before the limit is cut inside the dip, and the remainder starts the next chunk); `test_preroll_cleared_after_flush`.
-- [ ] Run, see them fail; implement; run, see them pass; commit.
+- [x] Tests: `test_writer_pads_gap` (1 s at elapsed 1.0, then 1 s at elapsed 10.0 gives a 10 s file, ±0.1 s, zeros between); `test_resampler_is_continuous` (a 440 Hz 48 kHz sine pushed in 100 ms packets matches the one-shot result, max abs difference < 0.01); `test_long_speech_cuts_at_quiet_point` (speech past `max_chunk_duration` with a 0.2 s dip 2 s before the limit is cut inside the dip, and the remainder starts the next chunk); `test_preroll_cleared_after_flush`.
+- [x] Run, see them fail; implement; run, see them pass; commit.
 
 The quiet-point cut searches the last 4 s for the lowest-RMS 100 ms frame.
 
@@ -65,8 +65,8 @@ The quiet-point cut searches the last 4 s for the lowest-RMS 100 ms frame.
 
 Decoding: task `transcribe` (never translate), language from `detect_language` restricted by `pick_language`, temperature `[0.0, 0.2, 0.4, 0.6]`, `compression_ratio_threshold=2.4`, `condition_on_previous_text=False`; `accurate` uses beam 5, live beam 2. `prompt` is passed only when it is in the same language as the block.
 
-- [ ] Tests: `test_pick_language_ignores_disallowed` (`[("ms",.6),("tl",.3),("en",.1)]`, allowed en/tl/zh, gives `tl`); `test_to_script` (`这个软件` in traditional gives `這個軟件`; English and `ja` text unchanged); `test_transcribe_block_never_translates` (fake model records `task="transcribe"` and the fallback temperatures); `test_old_config_upgrades`.
-- [ ] Run, fail, implement, pass, commit.
+- [x] Tests: `test_pick_language_ignores_disallowed` (`[("ms",.6),("tl",.3),("en",.1)]`, allowed en/tl/zh, gives `tl`); `test_to_script` (`这个软件` in traditional gives `這個軟件`; English and `ja` text unchanged); `test_transcribe_block_never_translates` (fake model records `task="transcribe"` and the fallback temperatures); `test_old_config_upgrades`.
+- [x] Run, fail, implement, pass, commit.
 
 ### Task 3: Speakers
 
@@ -80,8 +80,8 @@ Decoding: task `transcribe` (never translate), language from `detect_language` r
 - `VoiceStore(path)`: `match(emb) -> tuple[str | None, float]`, `remember(name, emb, is_me=False)` (keeps last 10), `me() -> str | None`, `list() -> list[dict]`, `rename(id, name)`, `forget(id)`.
 - `assign_labels(channel: str, clusters: dict, store: VoiceStore, start_index: int) -> dict[int, Label]`, `Label(name: str, suggestion: str | None)`. Cosine ≥ 0.6 applies the name; 0.45–0.6 keeps `Speaker N` and suggests. Mic channel: one unmatched cluster is `store.me() or "You"`; several unmatched clusters with no `is_me` match are all `Speaker N`. No name is applied to two clusters of one channel.
 
-- [ ] Tests: one per threshold band, the two mic rules, no-duplicate-name, `test_store_roundtrip_and_forget`, `test_merge_turns` (gap and length limits, different clusters never merged). Use made-up 4-dimension vectors.
-- [ ] Run, fail, implement, pass, commit.
+- [x] Tests: one per threshold band, the two mic rules, no-duplicate-name, `test_store_roundtrip_and_forget`, `test_merge_turns` (gap and length limits, different clusters never merged). Use made-up 4-dimension vectors.
+- [x] Run, fail, implement, pass, commit.
 
 ### Task 4: Accurate pass and speaker naming
 
@@ -98,8 +98,8 @@ Stop saves the rough transcript and returns at once, then queues the redo. The r
 
 UI: progress banner and Retry on failure; speaker labels are clickable (name, "This is me", accept suggestion) and disabled while the redo is pending; a Speakers screen in Settings renames and forgets; Settings shows that headphones are expected, and has language and Chinese-script choices.
 
-- [ ] Tests: `test_src_survives_rename`, `test_old_transcript_lines_still_parse`, `test_redo_keeps_title_and_notes_edited_meanwhile`, `test_redo_on_deleted_meeting_writes_nothing`, `test_empty_result_keeps_rough_text`, `test_failed_redo_keeps_audio`, `test_naming_a_label_teaches_voice`, `test_pending_redo_resumes`.
-- [ ] Run, fail, implement, pass, commit.
+- [x] Tests: `test_src_survives_rename`, `test_old_transcript_lines_still_parse`, `test_redo_keeps_title_and_notes_edited_meanwhile`, `test_redo_on_deleted_meeting_writes_nothing`, `test_empty_result_keeps_rough_text`, `test_failed_redo_keeps_audio`, `test_naming_a_label_teaches_voice`, `test_pending_redo_resumes`.
+- [x] Run, fail, implement, pass, commit.
 
 ### Checkpoint (owner)
 

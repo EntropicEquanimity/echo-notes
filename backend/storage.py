@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import re
+import threading
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -74,6 +76,11 @@ def slugify(text: str, max_len: int = 48) -> str:
     return slug[:max_len].rstrip("-")
 
 
+def clean_name(name: str) -> str:
+    """A speaker name that cannot break a transcript line or inject markup."""
+    return " ".join(re.sub(r"[*:<>]", " ", str(name or "")).split())[:60].strip()
+
+
 def generate_meeting_id() -> str:
     now = datetime.now()
     return f"{now.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
@@ -82,6 +89,36 @@ def generate_meeting_id() -> str:
 _TRANSCRIPT_LINE_RE = re.compile(
     r"^-\s+\*\*\[(\d{1,2}:\d{2}(?::\d{2})?)\]\s+([^*]+?):\*\*\s*(.*)$"
 )
+# Which channel a line came from, kept apart from the (renameable) speaker name
+_LINE_META_RE = re.compile(r"\s*<!-- src:(\w+)(?: lang:([\w-]+))? -->$")
+
+
+def safe_id(meeting_id: str) -> str:
+    """A meeting id that cannot leave the folder it is used as a file name in."""
+    return re.sub(r'[\\/:*?"<>|]', "_", str(meeting_id))
+
+
+class Sidecar:
+    """App data about one meeting that does not belong in its Markdown file."""
+
+    def __init__(self, notes_dir: str | Path, meeting_id: str) -> None:
+        self.path = Path(notes_dir) / ".echo" / f"{safe_id(meeting_id)}.json"
+
+    def load(self) -> dict:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def save(self, data: dict) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = self.path.with_suffix(".tmp")
+        tmp_path.write_text(json.dumps(data), encoding="utf-8")
+        tmp_path.replace(self.path)
+
+    def delete(self) -> None:
+        self.path.unlink(missing_ok=True)
 
 
 class MarkdownStorage:
@@ -90,6 +127,8 @@ class MarkdownStorage:
     def __init__(self, notes_dir: str | Path):
         self.notes_dir = Path(notes_dir)
         self.notes_dir.mkdir(parents=True, exist_ok=True)
+        # Held around every access; callers take it too for read-modify-write
+        self.lock = threading.RLock()
 
     def set_notes_dir(self, notes_dir: str | Path) -> None:
         self.notes_dir = Path(notes_dir)
@@ -172,7 +211,11 @@ class MarkdownStorage:
             for seg in meeting.transcript:
                 ts = format_timestamp(seg.timestamp)
                 clean_text = " ".join(seg.text.splitlines()).strip()
-                parts.append(f"- **[{ts}] {seg.speaker}:** {clean_text}")
+                speaker = clean_name(seg.speaker) or "Speaker"
+                lang = f" lang:{seg.lang}" if seg.lang else ""
+                parts.append(
+                    f"- **[{ts}] {speaker}:** {clean_text} <!-- src:{seg.source}{lang} -->"
+                )
         else:
             parts.append("_No transcript recorded._")
         parts.append("<!-- TRANSCRIPT_END -->")
@@ -245,6 +288,11 @@ class MarkdownStorage:
                 if m:
                     ts_str, speaker, text = m.groups()
                     source = "mic" if speaker.strip().lower() == "you" else "system"
+                    lang = ""
+                    meta_match = _LINE_META_RE.search(text)
+                    if meta_match:
+                        source, lang = meta_match.group(1), meta_match.group(2) or ""
+                        text = text[: meta_match.start()]
                     transcript.append(
                         TranscriptSegment(
                             id=f"seg-{idx}",
@@ -252,6 +300,7 @@ class MarkdownStorage:
                             source=source,
                             speaker=speaker.strip(),
                             text=text.strip(),
+                            lang=lang,
                         )
                     )
 
@@ -274,6 +323,10 @@ class MarkdownStorage:
         )
 
     def save(self, meeting: MeetingRecord) -> MeetingRecord:
+        with self.lock:
+            return self._save(meeting)
+
+    def _save(self, meeting: MeetingRecord) -> MeetingRecord:
         self.notes_dir.mkdir(parents=True, exist_ok=True)
         existing_path = self._find_file_by_id(meeting.id)
         target_path = self._build_filename(meeting)
@@ -294,12 +347,20 @@ class MarkdownStorage:
         return meeting
 
     def get(self, meeting_id: str) -> Optional[MeetingRecord]:
+        with self.lock:
+            return self._get(meeting_id)
+
+    def _get(self, meeting_id: str) -> Optional[MeetingRecord]:
         path = self._find_file_by_id(meeting_id)
         if not path:
             return None
         return self._parse_file(path)
 
     def delete(self, meeting_id: str) -> bool:
+        with self.lock:
+            return self._delete(meeting_id)
+
+    def _delete(self, meeting_id: str) -> bool:
         path = self._find_file_by_id(meeting_id)
         if not path:
             return False
@@ -307,6 +368,10 @@ class MarkdownStorage:
         return True
 
     def list_meetings(self, query: str = "") -> list[MeetingSummaryItem]:
+        with self.lock:
+            return self._list_meetings(query)
+
+    def _list_meetings(self, query: str) -> list[MeetingSummaryItem]:
         self.notes_dir.mkdir(parents=True, exist_ok=True)
         q = query.strip().lower()
         items: list[MeetingSummaryItem] = []
