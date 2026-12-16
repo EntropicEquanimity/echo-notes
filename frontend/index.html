@@ -214,7 +214,9 @@
             <div class="meta-bar" id="detail-meta-bar"></div>
           </div>
           <div class="detail-actions">
-            <button id="copy-md-btn" class="btn btn-secondary btn-sm">Copy Markdown</button>
+            <button id="download-btn" class="btn btn-secondary btn-sm">Download</button>
+            <button id="share-btn" class="btn btn-secondary btn-sm">Share</button>
+            <button id="copy-md-btn" class="btn btn-ghost btn-sm">Copy Markdown</button>
             <button id="reveal-file-btn" class="btn btn-ghost btn-sm" title="Show .md file in Explorer">Show File</button>
             <button id="delete-meeting-btn" class="btn btn-ghost btn-sm btn-text-danger">Delete</button>
           </div>
@@ -281,7 +283,19 @@
               <button class="filter-pill" data-source="system">System Audio</button>
               <button class="filter-pill" data-source="mic">Microphone</button>
             </div>
-            <button id="copy-transcript-btn" class="btn btn-ghost btn-sm">Copy Transcript</button>
+            <div class="transcript-actions">
+              <button id="copy-transcript-btn" class="btn btn-ghost btn-sm">Copy Transcript</button>
+              <button id="download-transcript-btn" class="btn btn-primary btn-sm">Download transcript</button>
+            </div>
+          </div>
+          <div class="translate-bar">
+            <label class="inline-select">
+              <span>Translation:</span>
+              <select id="translate-target"><option value="">None</option></select>
+            </label>
+            <button id="translate-btn" class="btn btn-secondary btn-sm" disabled>Translate</button>
+            <span class="muted-text">Translate sends this transcript's text to Google.</span>
+            <span id="translate-status" class="muted-text" role="status"></span>
           </div>
           <div id="detail-transcript-feed" class="transcript-feed"></div>
         </div>
@@ -424,6 +438,20 @@
         </div>
 
         <div class="settings-section">
+          <h3>Sharing &amp; Translation</h3>
+          <label class="field">
+            <span>Discord Webhook URL</span>
+            <input type="password" id="set-discord-webhook" autocomplete="new-password" spellcheck="false" />
+            <small>Needed to post to Discord. Anyone with this address can post to that channel.</small>
+          </label>
+          <label class="field">
+            <span>Google API Key (optional)</span>
+            <input type="password" id="set-google-key" autocomplete="new-password" spellcheck="false" />
+            <small>Translating sends transcript text to Google. With a key it uses the official Cloud Translation API, without one Google's free unofficial service.</small>
+          </label>
+        </div>
+
+        <div class="settings-section">
           <h3>Speakers</h3>
           <p class="muted-text">Voice fingerprints are stored only on this PC, in the notes folder. Changes here apply at once.</p>
           <div id="speakers-list" class="speakers-list"></div>
@@ -470,10 +498,105 @@
     </form>
   </div>
 
+  <!-- DOWNLOAD -->
+  <div id="download-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card dialog-card">
+      <div class="modal-header">
+        <h2>Download</h2>
+        <button type="button" id="close-download-btn" class="icon-btn" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <label class="field">
+          <span>Format</span>
+          <select id="download-format">
+            <option value="docx">Word (.docx)</option>
+            <option value="pdf">PDF</option>
+            <option value="md">Markdown (.md)</option>
+            <option value="txt">Plain text (.txt)</option>
+            <option value="srt">Subtitles (.srt, transcript only)</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Include</span>
+          <select id="download-content">
+            <option value="notes">Notes</option>
+            <option value="transcript">Transcript</option>
+            <option value="both">Notes and transcript</option>
+          </select>
+        </label>
+        <label class="field" id="download-language-field">
+          <span>Transcript language</span>
+          <select id="download-language"></select>
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="cancel-download-btn" class="btn btn-ghost">Cancel</button>
+        <button type="button" id="download-go-btn" class="btn btn-primary">Download</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- SHARE -->
+  <div id="share-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>Share</h2>
+        <button type="button" id="close-share-btn" class="icon-btn" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="field-grid">
+          <label class="field">
+            <span>Include</span>
+            <select id="share-content">
+              <option value="notes">Notes</option>
+              <option value="transcript">Transcript</option>
+              <option value="both">Notes and transcript</option>
+            </select>
+          </label>
+          <label class="field" id="share-language-field">
+            <span>Transcript language</span>
+            <select id="share-language"></select>
+          </label>
+        </div>
+        <div id="share-choices" class="share-choices">
+          <div class="share-choice">
+            <button type="button" id="share-email-btn" class="btn btn-secondary">Email draft</button>
+            <small>Opens your mail app. Nothing is sent until you send it.</small>
+          </div>
+          <div class="share-choice">
+            <button type="button" id="share-copy-btn" class="btn btn-secondary">Copy formatted</button>
+            <small>For pasting into email or chat.</small>
+          </div>
+          <div class="share-choice">
+            <button type="button" id="share-discord-btn" class="btn btn-secondary" disabled>Post to Discord</button>
+            <small id="share-discord-reason"></small>
+          </div>
+          <div class="share-choice">
+            <button type="button" id="share-github-btn" class="btn btn-secondary" disabled>Private GitHub link</button>
+            <small id="share-github-reason"></small>
+          </div>
+        </div>
+        <div id="share-confirm" class="share-confirm hidden">
+          <strong id="share-confirm-title"></strong>
+          <div id="share-confirm-content" class="share-confirm"></div>
+        </div>
+        <div class="settings-section">
+          <h3>Private GitHub links</h3>
+          <div id="share-links" class="speakers-list"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="share-back-btn" class="btn btn-ghost hidden">Back</button>
+        <button type="button" id="share-send-btn" class="btn btn-primary hidden">Send</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Container -->
   <div id="toast-container" class="toast-container"></div>
 
   <script src="/static/speakers.js"></script>
+  <script src="/static/share.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

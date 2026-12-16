@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
 import queue
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -13,12 +15,15 @@ import time
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote
 
+import httpx
 from fastapi import FastAPI, File, HTTPException, UploadFile, WebSocket
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from . import share, translate
 from .audio_capture import (
     TARGET_SAMPLE_RATE,
     AlignedWavWriter,
@@ -28,6 +33,7 @@ from .audio_capture import (
 )
 from .config import PROJECT_ROOT, AppSettings, load_settings, save_settings
 from .diarize_process import IsolatedSpeakers
+from .export import build_export, safe_filename
 from .lifecycle import IdleShutdown
 from .llm import Engine, engines
 from .llm_server import LlamaServer
@@ -54,6 +60,8 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 logger = logging.getLogger("echo_notes.main")
+# Its INFO lines carry request addresses, and a Discord webhook address is a secret
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 FRONTEND_DIR = PROJECT_ROOT / "frontend"
 MODELS_DIR = PROJECT_ROOT / "models"
@@ -116,6 +124,17 @@ class SpeakerRenameRequest(BaseModel):
     name: str
 
 
+class ShareRequest(BaseModel):
+    content: str = "notes"
+    lang: str = ""  # translation target, when mode uses one
+    mode: str = "original"
+    digest: str  # of the preview that was shown, so nothing else is sent
+
+
+class TranslateRequest(BaseModel):
+    target: str
+
+
 class LiveSession:
     """One recording: its meeting and the live transcription feeding it."""
 
@@ -138,6 +157,9 @@ class AppState:
         self.transcriber = transcriber or WhisperTranscriber()
         self.speakers = speakers or IsolatedSpeakers(MODELS_DIR)
         self.llm_server = self._new_llm_server()
+        # How sharing and translation reach outside this PC
+        self.gh_run = subprocess.run
+        self.http_client: Optional[httpx.Client] = None  # None: one per request
         # Set once the app starts closing
         self.closing = False
         self._closed = False
@@ -247,6 +269,13 @@ class AppState:
         data["redo"] = sidecar.get("redo")
         data["suggestions"] = sidecar.get("suggestions") or {}
         data["has_audio"] = bool(existing_audio(notes_dir, meeting.id))
+        # Stored by source text, so a changed line loses its translation; the page wants line ids
+        keys = {s.id: translate.text_key(s.text) for s in meeting.transcript}
+        translations = {
+            target: {sid: lines[key] for sid, key in keys.items() if key in lines}
+            for target, lines in (sidecar.get("translations") or {}).items()
+        }
+        data["translations"] = {t: lines for t, lines in translations.items() if lines}
         return data
 
     def _notify_redo(self, meeting_id: str, stage: str, progress: float) -> None:
@@ -1022,6 +1051,281 @@ async def open_meeting_file(meeting_id: str):
     if os.name == "nt":
         subprocess.Popen(["explorer", "/select,", rec.file_path])
     return {"opened": rec.file_path}
+
+
+# --- Downloads, sharing and translation ---
+
+_MEDIA_TYPES = {
+    "txt": "text/plain; charset=utf-8",
+    "md": "text/markdown; charset=utf-8",
+    "srt": "application/x-subrip; charset=utf-8",
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "pdf": "application/pdf",
+}
+
+
+def _require_meeting(meeting_id: str) -> MeetingRecord:
+    rec = state.storage.get(meeting_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Meeting not found.")
+    return rec
+
+
+def _export_source(meeting_id: str, content: str, lang: str, mode: str):
+    """The meeting, translation and language mode to export, or why there is nothing to."""
+    with state.storage.lock:
+        meeting = _require_meeting(meeting_id)
+        sidecar = Sidecar(state.storage.notes_dir, meeting_id).load()
+    has_notes = bool(meeting.notes.strip())
+    has_lines = bool(meeting.transcript)
+    if content == "notes" and not has_notes:
+        raise HTTPException(status_code=400, detail="This meeting has no notes yet.")
+    if content == "transcript" and not has_lines:
+        raise HTTPException(status_code=400, detail="This meeting has no transcript.")
+    if content == "both" and not (has_notes or has_lines):
+        raise HTTPException(status_code=400, detail="This meeting is empty.")
+    if content == "notes":
+        mode = "original"  # only transcripts are translated
+
+    translation = None
+    if mode != "original":
+        translation = (sidecar.get("translations") or {}).get(lang) or {}
+        if not any(translate.text_key(s.text) in translation for s in meeting.transcript):
+            raise HTTPException(status_code=400, detail="Translate the transcript first.")
+    return meeting, translation, mode
+
+
+def _build(meeting, content: str, fmt: str, translation, mode: str) -> tuple[bytes, str]:
+    try:
+        return build_export(meeting, content, fmt, translation, mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+def _attachment(filename: str) -> str:
+    """A download header that keeps a title in any language, with a plain name for old clients."""
+    stem, _, ext = filename.rpartition(".")
+    plain = re.sub(r'[^ -~]|["\\]', "", stem).strip(" .") or "meeting"
+    return f"attachment; filename=\"{plain}.{ext}\"; filename*=UTF-8''{quote(filename, safe='')}"
+
+
+@app.get("/api/meetings/{meeting_id}/export")
+async def export_meeting(
+    meeting_id: str,
+    content: str = "transcript",
+    fmt: str = "docx",
+    lang: str = "",
+    mode: str = "original",
+):
+    def _make() -> tuple[bytes, str]:
+        meeting, translation, used_mode = _export_source(meeting_id, content, lang, mode)
+        return _build(meeting, content, fmt, translation, used_mode)
+
+    data, filename = await asyncio.to_thread(_make)
+    return Response(
+        data,
+        media_type=_MEDIA_TYPES[fmt],
+        headers={"Content-Disposition": _attachment(filename)},
+    )
+
+
+def _share_payload(meeting_id: str, content: str, lang: str, mode: str) -> dict:
+    """Everything a share would send, built one way for both the preview and the sending."""
+    meeting, translation, mode = _export_source(meeting_id, content, lang, mode)
+    markdown = _build(meeting, content, "md", translation, mode)[0].decode("utf-8")
+    plain = _build(meeting, content, "txt", translation, mode)[0].decode("utf-8-sig")
+    # Discord shows the title itself
+    body = markdown.removeprefix(f"# {meeting.title}\n\n")
+    message, attachment = share.discord_message(meeting.title, body)
+    digest = hashlib.sha256(json.dumps([meeting.title, markdown]).encode("utf-8")).hexdigest()
+    return {
+        "title": meeting.title,
+        "markdown": markdown,
+        "text": plain,
+        "body": body,
+        "digest": digest,
+        "discord": {"message": message, "attachment": attachment},
+        "gist": {"filename": safe_filename(meeting.title, "md"), "description": meeting.title},
+    }
+
+
+async def _approved_payload(meeting_id: str, req: ShareRequest) -> dict:
+    payload = await asyncio.to_thread(
+        _share_payload, meeting_id, req.content, req.lang, req.mode
+    )
+    if payload["digest"] != req.digest:
+        raise HTTPException(
+            status_code=409,
+            detail="The meeting changed since the preview. Check what will be sent again.",
+        )
+    return payload
+
+
+@app.get("/api/meetings/{meeting_id}/share/preview")
+async def share_preview(
+    meeting_id: str, content: str = "notes", lang: str = "", mode: str = "original"
+):
+    payload = await asyncio.to_thread(_share_payload, meeting_id, content, lang, mode)
+    del payload["body"]
+    return payload
+
+
+def _discord_status() -> dict:
+    webhook = state.settings.discord_webhook.strip()
+    if not webhook:
+        return {"available": False, "reason": "Set a Discord webhook in Settings."}
+    try:
+        share.validate_discord_webhook(webhook)
+    except (share.ShareError, ValueError):
+        return {
+            "available": False,
+            "reason": "The webhook in Settings is not a Discord webhook address.",
+        }
+    return {"available": True, "reason": ""}
+
+
+def _github_status() -> dict:
+    if share.gh_available(run=state.gh_run):
+        return {"available": True, "reason": ""}
+    if shutil.which("gh"):
+        return {"available": False, "reason": "gh is not signed in (run: gh auth login)."}
+    return {"available": False, "reason": "The GitHub CLI (gh) is not installed."}
+
+
+def _share_log() -> share.ShareLog:
+    """Read fresh each time; hold the storage lock while using it."""
+    return share.ShareLog(Path(state.storage.notes_dir) / ".echo" / "shares.json")
+
+
+@app.post("/api/meetings/{meeting_id}/share/discord")
+async def share_to_discord(meeting_id: str, req: ShareRequest):
+    status = _discord_status()
+    if not status["available"]:
+        raise HTTPException(status_code=400, detail=status["reason"])
+    payload = await _approved_payload(meeting_id, req)
+    try:
+        await asyncio.to_thread(
+            share.share_discord,
+            state.settings.discord_webhook.strip(),
+            payload["title"],
+            payload["body"],
+            state.http_client,
+        )
+    except share.ShareError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+    except Exception as exc:
+        # Not logged or repeated: the text of the error may hold the webhook address
+        raise HTTPException(
+            status_code=502, detail=f"Discord request failed ({type(exc).__name__})"
+        ) from None
+    return {"sent": True}
+
+
+@app.get("/api/meetings/{meeting_id}/share/gist")
+async def list_gists(meeting_id: str):
+    """This meeting's links, and which of the two services can be used right now."""
+    _require_meeting(meeting_id)
+    github = await asyncio.to_thread(_github_status)
+    with state.storage.lock:
+        links = _share_log().list(meeting_id)
+    return {"links": links, "github": github, "discord": _discord_status()}
+
+
+@app.post("/api/meetings/{meeting_id}/share/gist")
+async def share_to_gist(meeting_id: str, req: ShareRequest):
+    status = await asyncio.to_thread(_github_status)
+    if not status["available"]:
+        raise HTTPException(status_code=503, detail=status["reason"])
+    payload = await _approved_payload(meeting_id, req)
+    try:
+        url = await asyncio.to_thread(
+            share.create_gist,
+            payload["gist"]["filename"],
+            payload["markdown"],
+            payload["gist"]["description"],
+            state.gh_run,
+        )
+        with state.storage.lock:
+            return _share_log().add(url, meeting_id, payload["title"])
+    except share.ShareError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@app.delete("/api/shares/{gist_id}")
+async def delete_share(gist_id: str):
+    # Only gists this app made: never any other gist of the signed-in account
+    with state.storage.lock:
+        known = any(e.get("gist_id") == gist_id for e in _share_log().list())
+    if not known:
+        raise HTTPException(status_code=404, detail="No such link.")
+    try:
+        await asyncio.to_thread(share.delete_gist, gist_id, state.gh_run)
+    except share.ShareError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+    with state.storage.lock:
+        _share_log().remove(gist_id)
+    return {"deleted": True}
+
+
+@app.get("/api/languages")
+async def list_languages():
+    return translate.LANGUAGES
+
+
+@app.post("/api/meetings/{meeting_id}/translate")
+async def translate_meeting(meeting_id: str, req: TranslateRequest):
+    """Translate the lines that have no translation yet. The transcript itself is not touched."""
+    if req.target not in translate.LANGUAGES:
+        raise HTTPException(status_code=400, detail="Unknown target language.")
+    with state.storage.lock:
+        meeting = _require_meeting(meeting_id)
+        sidecar = Sidecar(state.storage.notes_dir, meeting_id).load()
+    if not meeting.transcript:
+        raise HTTPException(status_code=400, detail="This meeting has no transcript.")
+
+    stored = (sidecar.get("translations") or {}).get(req.target) or {}
+    todo: dict[str, tuple[str, str]] = {}  # text key -> (text, language), each line once
+    for seg in meeting.transcript:
+        key = translate.text_key(seg.text)
+        if key not in stored:
+            todo.setdefault(key, (seg.text, seg.lang))
+
+    keys = list(todo)
+    finished: dict[str, str] = {}
+    failure = ""
+    if keys:
+        try:
+            out = await asyncio.to_thread(
+                translate.translate_texts,
+                list(todo.values()),
+                req.target,
+                state.settings.google_api_key.strip(),
+                state.http_client,
+            )
+            finished = dict(zip(keys, out))
+        except translate.TranslateError as exc:
+            finished = {keys[i]: text for i, text in exc.done.items()}
+            failure = str(exc)
+    finished = {key: text for key, text in finished.items() if text.strip()}
+
+    with state.storage.lock:
+        current = state.storage.get(meeting_id)
+        if current is None:
+            raise HTTPException(status_code=404, detail="Meeting not found.")
+        if finished:
+            # Read again, so what the accurate pass or speaker naming wrote meanwhile stays
+            file = Sidecar(state.storage.notes_dir, meeting_id)
+            data = file.load()
+            data.setdefault("translations", {}).setdefault(req.target, {}).update(finished)
+            file.save(data)
+
+    if failure:
+        raise HTTPException(
+            status_code=502,
+            detail=f"{failure}. {len(finished)} of {len(keys)} lines were translated and kept; "
+            "translate again to finish.",
+        )
+    return state.meeting_payload(current)
 
 
 def _exit_soon() -> None:

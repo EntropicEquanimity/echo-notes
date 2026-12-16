@@ -91,6 +91,7 @@ async function refreshAfterRedo(meetingId) {
       transcript: fresh.transcript,
       redo: fresh.redo,
       suggestions: fresh.suggestions,
+      translations: fresh.translations,
       has_audio: fresh.has_audio,
     });
     $("detail-seg-badge").textContent = String(fresh.transcript.length);
@@ -191,6 +192,7 @@ async function saveSpeakerName(name, isMe) {
     if (state.selectedMeeting?.id === meetingId) {
       state.selectedMeeting.transcript = saved.transcript;
       state.selectedMeeting.suggestions = saved.suggestions;
+      state.selectedMeeting.translations = saved.translations;
       renderDetailTranscript();
     }
     await loadMeetings($("search-input").value);

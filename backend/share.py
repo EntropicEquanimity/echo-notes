@@ -27,6 +27,14 @@ def validate_discord_webhook(url: str) -> str:
     return url
 
 
+def discord_message(title: str, text: str) -> tuple[str, str | None]:
+    """What Discord gets: the message, and the attached file's text when it is too long for one."""
+    content = f"**{title}**\n\n{text}"
+    if len(content) <= 1900:
+        return content, None
+    return f"**{title}**", text
+
+
 def share_discord(
     webhook: str,
     title: str,
@@ -34,12 +42,12 @@ def share_discord(
     client: httpx.Client | None = None,
 ) -> None:
     validate_discord_webhook(webhook)
-    content = f"**{title}**\n\n{text}"
+    content, attachment = discord_message(title, text)
     own_client = client is None
     if own_client:
         client = httpx.Client(follow_redirects=False)
     try:
-        if len(content) <= 1900:
+        if attachment is None:
             resp = client.post(
                 webhook,
                 json={"content": content, "allowed_mentions": {"parse": []}},
@@ -50,13 +58,13 @@ def share_discord(
                 data={
                     "payload_json": json.dumps(
                         {
-                            "content": f"**{title}**",
+                            "content": content,
                             "allowed_mentions": {"parse": []},
                         }
                     )
                 },
                 files={
-                    "files[0]": ("notes.md", text.encode("utf-8"), "text/markdown")
+                    "files[0]": ("notes.md", attachment.encode("utf-8"), "text/markdown")
                 },
             )
         if not resp.is_success:
@@ -127,7 +135,8 @@ def delete_gist(gist_id: str, run=subprocess.run) -> None:
 
 
 def gist_id_from_url(url: str) -> str:
-    match = re.search(r"gist\.github\.com/([0-9a-fA-F]+)", url)
+    # The id is the last part: gh may put the user name (which can start with hex letters) first
+    match = re.search(r"gist\.github\.com/(?:[^/?#]+/)?([0-9a-fA-F]+)/?(?:[?#]|$)", url)
     if not match:
         raise ShareError("Could not extract gist ID from URL")
     return match.group(1)

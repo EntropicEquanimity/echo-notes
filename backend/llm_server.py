@@ -17,7 +17,7 @@ import httpx
 
 logger = logging.getLogger("echo_notes.llm_server")
 
-READY_TIMEOUT = 180.0  # a large model takes a while to load
+READY_TIMEOUT = 600.0  # a large model read from a cold disk can take several minutes
 POLL_SECONDS = 0.5
 
 _WINDOWS = os.name == "nt"

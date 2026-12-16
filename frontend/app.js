@@ -701,6 +701,7 @@ function renderMeetingDetail() {
 function renderDetailTranscript() {
   const m = state.selectedMeeting;
   if (!m) return;
+  renderTranslateBar();
   const q = $("transcript-filter-input").value.trim().toLowerCase();
   const src = state.transcriptSourceFilter;
   const feed = $("detail-transcript-feed");
@@ -724,7 +725,9 @@ function renderDetailTranscript() {
   }
   feed.innerHTML = "";
   for (const seg of filtered) {
-    feed.appendChild(buildSegmentEl(seg, { suggestions: m.suggestions, pending }));
+    const row = buildSegmentEl(seg, { suggestions: m.suggestions, pending });
+    appendTranslation(row, seg);
+    feed.appendChild(row);
   }
 }
 
@@ -957,6 +960,8 @@ async function openSettingsModal() {
   $("set-llm-model").value = s.llm_model;
   $("set-llm-command").value = s.llm_server_command;
   $("set-auto-summarize").checked = !!s.auto_summarize;
+  $("set-discord-webhook").value = s.discord_webhook;
+  $("set-google-key").value = s.google_api_key;
 
   const wmSel = $("set-whisper-model");
   wmSel.innerHTML = "";
@@ -988,6 +993,8 @@ async function saveSettingsFromModal() {
     llm_model: $("set-llm-model").value.trim() || "qwen4-35b-a3b",
     llm_server_command: $("set-llm-command").value.trim(),
     auto_summarize: $("set-auto-summarize").checked,
+    discord_webhook: $("set-discord-webhook").value.trim(),
+    google_api_key: $("set-google-key").value.trim(),
     capture_system: $("toggle-system-audio").checked,
     capture_mic: $("toggle-mic-audio").checked,
     system_device_index:
@@ -1014,6 +1021,7 @@ async function saveSettingsFromModal() {
 // --- Event Listeners ---
 function bindEvents() {
   bindSpeakerEvents();
+  bindShareEvents();
 
   // Theme toggle
   const savedTheme = localStorage.getItem("echo_theme") || "dark";
