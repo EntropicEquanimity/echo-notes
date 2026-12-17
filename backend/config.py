@@ -33,7 +33,7 @@ class AppSettings(BaseModel):
     max_chunk_duration: float = 14.0
     auto_summarize: bool = True
     default_template: str = "meeting"
-    save_audio: bool = False
+    save_audio: bool = True
     # Both are secrets: kept in config.json only, never logged
     google_api_key: str = ""  # optional; translation uses the official API when set
     discord_webhook: str = ""

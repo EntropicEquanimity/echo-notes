@@ -12,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend import config
+from backend.audio_export import mix_to_mp3
 from backend.config import AppSettings
 from backend.llm import Engine
 from backend.redo import RedoQueue, audio_path, run_redo
@@ -63,7 +64,9 @@ class FakeSpeakers:
     def available(self):
         return self.installed
 
-    def diarize(self, audio):
+    def diarize(self, audio, on_progress=None):
+        if on_progress:
+            on_progress(0.5)
         if self.turns is not None:
             return list(self.turns)
         return [Turn(start=1.0, end=3.0, cluster=0)] if np.any(audio) else []
@@ -136,7 +139,7 @@ def test_redo_replaces_rough_text_and_deletes_audio(storage):
     path = _write_audio(storage.notes_dir, "m1", "system")
     transcriber = FakeTranscriber()
 
-    stages = _run(storage, "m1", transcriber)
+    stages = _run(storage, "m1", transcriber, save_audio=False)
 
     record = storage.get("m1")
     assert _lines(storage) == [("Speaker 1", "system", "redone text")]
@@ -548,6 +551,7 @@ def _wav_bytes(tmp_path, seconds=4.0):
 
 
 def test_import_audio_returns_before_the_redo(api, tmp_path):
+    api.state.settings.save_audio = False
     release = threading.Event()
     api.state.transcriber.on_block = lambda: release.wait(10)
 
@@ -619,7 +623,7 @@ def recorder(api, monkeypatch):
 
 
 def test_recording_always_saves_audio(recorder):
-    assert recorder.state.settings.save_audio is False
+    recorder.state.settings.save_audio = False  # still recorded: the redo needs it
 
     meeting = recorder.post("/api/recording/start", json={}).json()["meeting"]
 
@@ -690,3 +694,42 @@ def test_quit_while_recording_saves_and_leaves_the_redo_pending(recorder, monkey
     )
     assert sidecar["redo"]["state"] == "pending"
     assert recorder.state.redo.is_idle()
+
+
+# --- progress and saved audio ---
+
+
+def test_progress_moves_while_speakers_are_told_apart(storage):
+    _meeting(storage, channels=("system", "mic"))
+    _write_audio(storage.notes_dir, "m1", "system")
+    _write_audio(storage.notes_dir, "m1", "mic", level=0.5)
+
+    stages = _run(storage, "m1", FakeTranscriber())
+
+    speakers = [value for stage, value in stages if stage == "speakers"]
+    assert speakers == pytest.approx([0.0, 0.125, 0.25, 0.375])
+    values = [value for _, value in stages]
+    assert values == sorted(values)
+
+
+def test_audio_is_kept_unless_the_owner_says_otherwise(storage):
+    _meeting(storage)
+    path = _write_audio(storage.notes_dir, "m1", "system")
+
+    _run(storage, "m1", FakeTranscriber())
+
+    assert AppSettings().save_audio is True
+    assert path.exists()
+
+
+def test_mix_holds_both_sides_at_their_full_length(tmp_path):
+    system = _write_audio(tmp_path, "m1", "system", level=0.2, seconds=12.0)
+    mic = _write_audio(tmp_path, "m1", "mic", level=0.3, seconds=3.0)
+    target = tmp_path / "call.mp3"
+
+    mix_to_mp3([system, mic], target)
+
+    audio, _ = WhisperTranscriber._decode_audio_file_16k(str(target))
+    assert len(audio) / SR == pytest.approx(12.0, abs=0.2)
+    assert audio[SR : 2 * SR].mean() == pytest.approx(0.5, abs=0.05)  # both at once
+    assert audio[6 * SR : 7 * SR].mean() == pytest.approx(0.2, abs=0.05)  # one has ended

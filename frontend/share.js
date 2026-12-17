@@ -138,6 +138,38 @@ function syncDownloadDialog() {
   showLanguageField($("download-language-field"), state.selectedMeeting, content.value);
 }
 
+async function saveAudio() {
+  const m = state.selectedMeeting;
+  if (!m) return;
+  const button = $("save-audio-btn");
+  button.disabled = true;
+  showToast("Preparing the audio...");
+  try {
+    const res = await fetch(`/api/meetings/${m.id}/audio`);
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || `HTTP ${res.status}`);
+    }
+    saveResponse(res.headers, await res.blob(), "meeting.mp3");
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+/** Hand a fetched file to the browser as a download, under the name the app gave it. */
+function saveResponse(headers, blob, fallback) {
+  const match = (headers.get("Content-Disposition") || "").match(/filename\*=UTF-8''([^;]+)/);
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = match ? decodeURIComponent(match[1]) : fallback;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+}
+
 async function downloadExport() {
   const m = state.selectedMeeting;
   if (!m) return;
@@ -152,15 +184,7 @@ async function downloadExport() {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.detail || `HTTP ${res.status}`);
     }
-    const header = res.headers.get("Content-Disposition") || "";
-    const match = header.match(/filename\*=UTF-8''([^;]+)/);
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(await res.blob());
-    link.download = match ? decodeURIComponent(match[1]) : "meeting";
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    saveResponse(res.headers, await res.blob(), "meeting");
     $("download-modal").classList.add("hidden");
   } catch (err) {
     showToast(err.message, "error");
@@ -402,6 +426,7 @@ function bindShareEvents() {
   });
   $("translate-btn").addEventListener("click", translateMeeting);
 
+  $("save-audio-btn").addEventListener("click", saveAudio);
   $("download-btn").addEventListener("click", () => openDownloadDialog());
   $("download-transcript-btn").addEventListener("click", () => openDownloadDialog("transcript"));
   $("download-format").addEventListener("change", syncDownloadDialog);

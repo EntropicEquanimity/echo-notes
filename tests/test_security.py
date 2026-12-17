@@ -305,7 +305,7 @@ class SleepingDiarizer:
     def __init__(self, models_dir):
         pass
 
-    def diarize(self, audio):
+    def diarize(self, audio, on_progress=None):
         import time
 
         time.sleep(60)
@@ -337,3 +337,17 @@ def test_closing_terminates_the_diarization_child(tmp_path):
     assert isinstance(raised[0], Interrupted)
     with pytest.raises(Interrupted):
         speakers.diarize(np.zeros(16000, dtype=np.float32))
+
+
+def test_saved_audio_downloads_as_one_mp3(api):
+    _meeting(api.state.storage)
+    assert api.get("/api/meetings/m1/audio").status_code == 404
+
+    _write_audio(api.state.storage.notes_dir, "m1", "system")
+    response = api.get("/api/meetings/m1/audio")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "audio/mpeg"
+    assert ".mp3" in response.headers["content-disposition"]
+    assert len(response.content) > 1000
+    assert api.get("/api/meetings/nope/audio").status_code == 404

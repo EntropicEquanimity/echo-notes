@@ -1,15 +1,19 @@
 from __future__ import annotations
 
 import json
+import os
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable, Optional
 
 import numpy as np
 
 CLUSTER_THRESHOLD = 0.5
 MIN_AUDIO_DURATION = 0.5
 SAMPLE_RATE = 16000
+# The library's default is one thread. Past four, little is gained.
+MODEL_THREADS = max(1, min(4, (os.cpu_count() or 2) // 2))
 
 
 class Interrupted(Exception):
@@ -55,10 +59,11 @@ class SherpaSpeakers:
                 segmentation=sherpa_onnx.OfflineSpeakerSegmentationModelConfig(
                     pyannote=sherpa_onnx.OfflineSpeakerSegmentationPyannoteModelConfig(
                         model=str(self._seg_path)
-                    )
+                    ),
+                    num_threads=MODEL_THREADS,
                 ),
                 embedding=sherpa_onnx.SpeakerEmbeddingExtractorConfig(
-                    model=str(self._emb_path)
+                    model=str(self._emb_path), num_threads=MODEL_THREADS
                 ),
                 clustering=sherpa_onnx.FastClusteringConfig(
                     num_clusters=-1, threshold=CLUSTER_THRESHOLD
@@ -75,17 +80,27 @@ class SherpaSpeakers:
 
             self._embedder = sherpa_onnx.SpeakerEmbeddingExtractor(
                 sherpa_onnx.SpeakerEmbeddingExtractorConfig(
-                    model=str(self._emb_path)
+                    model=str(self._emb_path), num_threads=MODEL_THREADS
                 )
             )
         return self._embedder
 
-    def diarize(self, audio_16k: np.ndarray) -> list[Turn]:
+    def diarize(
+        self, audio_16k: np.ndarray, on_progress: Optional[Callable[[float], None]] = None
+    ) -> list[Turn]:
+        """Who speaks when. on_progress gets the part done, from 0 to 1."""
         audio = np.asarray(audio_16k, dtype=np.float32)
         if len(audio) < MIN_AUDIO_DURATION * SAMPLE_RATE:
             return []
         d = self._ensure_diarizer()
-        result = d.process(audio).sort_by_start_time()
+        if on_progress:
+            def _report(done: int, total: int) -> int:
+                on_progress(done / max(total, 1))
+                return 0
+
+            result = d.process(audio, callback=_report).sort_by_start_time()
+        else:
+            result = d.process(audio).sort_by_start_time()
         return [
             Turn(start=item.start, end=item.end, cluster=item.speaker)
             for item in result

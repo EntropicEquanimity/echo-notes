@@ -8,6 +8,7 @@ from __future__ import annotations
 import multiprocessing
 import threading
 from multiprocessing import shared_memory
+from typing import Callable, Optional
 
 import numpy as np
 
@@ -21,7 +22,16 @@ def _child(result, diarizer_class, models_dir, memory_name: str, samples: int) -
             audio = np.ndarray(samples, dtype=np.float32, buffer=memory.buf).copy()
         finally:
             memory.close()
-        result.send((True, diarizer_class(models_dir).diarize(audio)))
+        sent = -1
+
+        def _report(fraction: float) -> None:
+            nonlocal sent
+            percent = int(fraction * 100)
+            if percent > sent:
+                sent = percent
+                result.send((None, fraction))  # None: not the answer yet
+
+        result.send((True, diarizer_class(models_dir).diarize(audio, _report)))
     except Exception as exc:
         result.send((False, str(exc) or type(exc).__name__))
 
@@ -50,7 +60,9 @@ class IsolatedSpeakers(SherpaSpeakers):
             child.terminate()
             child.join(5)
 
-    def diarize(self, audio_16k: np.ndarray) -> list[Turn]:
+    def diarize(
+        self, audio_16k: np.ndarray, on_progress: Optional[Callable[[float], None]] = None
+    ) -> list[Turn]:
         audio = np.asarray(audio_16k, dtype=np.float32)
         if len(audio) < MIN_AUDIO_DURATION * SAMPLE_RATE:
             return []
@@ -74,14 +86,22 @@ class IsolatedSpeakers(SherpaSpeakers):
                 send.close()  # so a dead child ends recv() instead of leaving it waiting
                 try:
                     # A child killed while starting never closes its end, so watch it too
-                    while not receive.poll(0.2):
-                        if not child.is_alive() and not receive.poll(0):
-                            raise EOFError
-                    ok, value = receive.recv()
+                    while True:
+                        while not receive.poll(0.2):
+                            if not child.is_alive() and not receive.poll(0):
+                                raise EOFError
+                        ok, value = receive.recv()
+                        if ok is not None:
+                            break
+                        if on_progress:
+                            on_progress(value)
                 except EOFError:
                     if self._closed:
                         raise Interrupted() from None
                     raise RuntimeError("Speaker separation stopped unexpectedly.") from None
+                except BaseException:
+                    child.terminate()  # nothing will read the rest, so do not wait for it
+                    raise
                 finally:
                     child.join()
                     with self._children_lock:

@@ -9,7 +9,7 @@ A desktop meeting note taker for Windows. It records what you hear (Zoom, Teams,
 - **Mixed languages.** English, Tagalog and Mandarin Chinese by default, including calls that switch between them. Chinese is written in Traditional or Simplified characters.
 - **Remembers speakers.** Name a voice once and later meetings recognize it. When the match is doubtful it asks instead of guessing.
 - **Your choice of AI** for summaries, titles and questions: a local model, or an installed Claude, Cursor, Grok or Antigravity command-line tool.
-- **Download** as text, Markdown, Word, PDF or subtitles.
+- **Download** as text, Markdown, Word, PDF or subtitles, and **Save Audio** as MP3.
 - **Share** by email draft, formatted copy, Discord webhook or a secret GitHub Gist.
 - **Translate** a transcript with Google Translate.
 - **Plain files.** Each meeting is a Markdown file in `Documents\EchoNotes` that opens in Obsidian or any editor.
@@ -75,7 +75,7 @@ Translation uses Google's free web address out of the box. It is unofficial, can
 
 - Notes and transcripts: `Documents\EchoNotes` (change it in Settings)
 - Voice fingerprints: `speakers.json` in the same folder. Rename or forget people in Settings.
-- Audio: deleted after the second pass succeeds, unless **Keep audio** is on
+- Audio: kept in the `audio` folder there (about 230 MB per hour). **Save Audio** on a meeting gives one MP3. Untick **Keep audio** in Settings to delete it after the second pass
 - Settings, including any API key or webhook: `config.json` next to the app, which Git ignores
 
 Tell people when you are recording them. The law where you are may require their consent.

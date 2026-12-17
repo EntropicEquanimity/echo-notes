@@ -62,6 +62,7 @@ function renderRedoBanner() {
   const status = m?.redo?.state;
   const failed = status === "failed";
 
+  $("save-audio-btn").classList.toggle("hidden", !m?.has_audio);
   banner.classList.toggle("hidden", status !== "pending" && !failed);
   banner.classList.toggle("warning-banner", failed);
   banner.classList.toggle("info-banner", !failed);
@@ -73,7 +74,10 @@ function renderRedoBanner() {
       `The accurate pass failed: ${m.redo.error || "unknown error"}. What was saved is unchanged.`;
   } else if (status === "pending") {
     const msg = redoProgress[m.id];
-    const labels = { speakers: "Telling speakers apart", transcribing: "Transcribing again, carefully" };
+    const labels = {
+      speakers: "Telling speakers apart (takes several minutes for a long call)",
+      transcribing: "Transcribing again, carefully",
+    };
     const label = labels[msg?.stage];
     $("redo-banner-text").textContent = label
       ? `${label}... ${Math.round((msg.progress || 0) * 100)}%`

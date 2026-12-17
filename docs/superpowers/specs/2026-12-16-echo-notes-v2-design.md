@@ -102,8 +102,9 @@ add dependencies without serving any goal.
   runs after it.
 - The owner takes calls on headphones, so there is no echo removal. Settings
   and README say headphones are expected.
-- Audio is kept per channel (about 115 MB per hour each) and deleted after the
-  accurate pass succeeds, unless "Keep audio" is on. If the pass fails or the app
+- Audio is kept per channel (about 115 MB per hour each) so it can be saved as
+  an MP3. With "Keep audio" off (it is on by default, changed 2026-12-17) it is
+  deleted after the accurate pass succeeds. If the pass fails or the app
   closes first, the rough transcript and audio stay, and the pass can be retried
   or resumes at next launch.
 - Imported audio files get the same accurate pass.

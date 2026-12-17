@@ -20,6 +20,7 @@ PAD_SECONDS = 0.2
 MAX_TURN_SECONDS = 28.0  # longer turns are split at pauses, so the language can change inside them
 PROMPT_CHARS = 200
 _FINAL_STAGES = ("done", "failed")
+SPEAKERS_SHARE = 0.5  # of the progress bar; telling speakers apart is the slow half
 
 Progress = Callable[[str, float], None]
 
@@ -49,9 +50,9 @@ def set_redo_state(notes_dir: str | Path, meeting_id: str, state: str, error: st
     sidecar.save(data)
 
 
-def _split_channel(channel, audio, transcriber, speakers, store, lock, first_number):
+def _split_channel(channel, audio, transcriber, speakers, store, lock, first_number, on_progress):
     """Cut one channel into (start, end, speaker) pieces, plus its voices and name suggestions."""
-    turns = speakers.diarize(audio) if speakers.available() else []
+    turns = speakers.diarize(audio, on_progress) if speakers.available() else []
     if not turns:
         name = DEFAULT_SPEAKERS[channel]
         blocks = transcriber._speech_blocks(audio)
@@ -87,10 +88,13 @@ def _transcribe_audio(audio_files, transcriber, speakers, store, lock, settings,
     suggestions: dict = {}
     numbered = 0
     for index, (channel, path) in enumerate(audio_files.items()):
-        progress("speakers", 0.3 * index / len(audio_files))
+        def on_progress(fraction, index=index):
+            progress("speakers", SPEAKERS_SHARE * (index + fraction) / len(audio_files))
+
+        on_progress(0.0)
         audio, _ = transcriber._decode_audio_file_16k(str(path))
         pieces, found, suggested = _split_channel(
-            channel, audio, transcriber, speakers, store, lock, numbered + 1
+            channel, audio, transcriber, speakers, store, lock, numbered + 1, on_progress
         )
         numbered += len({name for _, _, name in pieces if name.startswith("Speaker ")})
         channels.append((channel, audio, pieces))
@@ -104,7 +108,7 @@ def _transcribe_audio(audio_files, transcriber, speakers, store, lock, settings,
     for channel, audio, pieces in channels:
         previous = ""
         for start, end, name in pieces:
-            progress("transcribing", 0.3 + 0.7 * done / total)
+            progress("transcribing", SPEAKERS_SHARE + (1 - SPEAKERS_SHARE) * done / total)
             done += 1
             first = max(0, int((start - PAD_SECONDS) * SAMPLE_RATE))
             last = int((end + PAD_SECONDS) * SAMPLE_RATE)

@@ -19,9 +19,10 @@ from urllib.parse import quote
 
 import httpx
 from fastapi import FastAPI, File, HTTPException, UploadFile, WebSocket
-from fastapi.responses import HTMLResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
 
 from . import share, translate
 from .audio_capture import (
@@ -31,6 +32,7 @@ from .audio_capture import (
     DualAudioCapture,
     list_audio_devices,
 )
+from .audio_export import mix_to_mp3
 from .config import PROJECT_ROOT, AppSettings, load_settings, save_settings
 from .diarize_process import IsolatedSpeakers
 from .export import build_export, safe_filename
@@ -1132,6 +1134,29 @@ async def export_meeting(
         data,
         media_type=_MEDIA_TYPES[fmt],
         headers={"Content-Disposition": _attachment(filename)},
+    )
+
+
+@app.get("/api/meetings/{meeting_id}/audio")
+async def download_audio(meeting_id: str):
+    """Both sides of the recording as one MP3."""
+    meeting = _require_meeting(meeting_id)
+    sources = list(existing_audio(state.storage.notes_dir, meeting_id).values())
+    if not sources:
+        raise HTTPException(status_code=404, detail="This meeting has no saved audio.")
+    handle, name = tempfile.mkstemp(suffix=".mp3")
+    os.close(handle)
+    target = Path(name)
+    try:
+        await asyncio.to_thread(mix_to_mp3, sources, target)
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
+    return FileResponse(
+        target,
+        media_type="audio/mpeg",
+        headers={"Content-Disposition": _attachment(safe_filename(meeting.title, "mp3"))},
+        background=BackgroundTask(target.unlink, missing_ok=True),
     )
 
 
