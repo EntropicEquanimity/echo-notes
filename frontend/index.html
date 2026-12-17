@@ -215,6 +215,7 @@
           </div>
           <div class="detail-actions">
             <button id="save-audio-btn" class="btn btn-secondary btn-sm hidden" title="Save the recording as an MP3">Save Audio</button>
+            <button id="redo-speakers-btn" class="btn btn-secondary btn-sm hidden" title="Tell it how many people there were and redo the transcript">Redo Speakers</button>
             <button id="download-btn" class="btn btn-secondary btn-sm">Download</button>
             <button id="share-btn" class="btn btn-secondary btn-sm">Share</button>
             <button id="copy-md-btn" class="btn btn-ghost btn-sm">Copy Markdown</button>
@@ -497,6 +498,31 @@
         <button type="submit" class="btn btn-primary">Save</button>
       </div>
     </form>
+  </div>
+
+  <!-- REDO SPEAKERS -->
+  <div id="people-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card dialog-card">
+      <div class="modal-header">
+        <h2>Redo speakers</h2>
+        <button type="button" id="close-people-btn" class="icon-btn" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted-text">Redoes the transcript from the saved audio, so names and edits in it are replaced. Your notes are kept. A long meeting takes several minutes.</p>
+        <label class="field">
+          <span id="people-others-label">Other people on the call</span>
+          <input type="number" id="people-others" min="1" max="20" placeholder="Work it out" />
+        </label>
+        <label class="field" id="people-mic-field">
+          <span>People at your microphone, counting you</span>
+          <input type="number" id="people-mic" min="1" max="20" />
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="cancel-people-btn" class="btn btn-ghost">Cancel</button>
+        <button type="button" id="people-go-btn" class="btn btn-primary">Redo</button>
+      </div>
+    </div>
   </div>
 
   <!-- DOWNLOAD -->

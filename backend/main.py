@@ -21,7 +21,7 @@ import httpx
 from fastapi import FastAPI, File, HTTPException, UploadFile, WebSocket
 from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from . import share, translate
@@ -270,7 +270,10 @@ class AppState:
         data = meeting.model_dump()
         data["redo"] = sidecar.get("redo")
         data["suggestions"] = sidecar.get("suggestions") or {}
-        data["has_audio"] = bool(existing_audio(notes_dir, meeting.id))
+        channels = sorted(existing_audio(notes_dir, meeting.id))
+        data["has_audio"] = bool(channels)
+        data["audio_channels"] = channels
+        data["people"] = sidecar.get("people") or {}
         # Stored by source text, so a changed line loses its translation; the page wants line ids
         keys = {s.id: translate.text_key(s.text) for s in meeting.transcript}
         translations = {
@@ -775,13 +778,32 @@ async def delete_meeting(meeting_id: str):
     return {"deleted": True}
 
 
+class RedoRequest(BaseModel):
+    """How many people were there, if the owner says. Left empty, it is worked out."""
+
+    others: Optional[int] = Field(None, ge=1, le=20)  # heard through the computer
+    at_mic: Optional[int] = Field(None, ge=1, le=20)
+
+
 @app.post("/api/meetings/{meeting_id}/redo")
-async def redo_meeting(meeting_id: str):
+async def redo_meeting(meeting_id: str, req: Optional[RedoRequest] = None):
     rec = state.storage.get(meeting_id)
     if not rec:
         raise HTTPException(status_code=404, detail="Meeting not found.")
     if not existing_audio(state.storage.notes_dir, meeting_id):
         raise HTTPException(status_code=400, detail="This meeting has no saved audio.")
+    if req is not None:  # a retry sends nothing and keeps what was said before
+        with state.storage.lock:
+            sidecar = Sidecar(state.storage.notes_dir, meeting_id)
+            data = sidecar.load()
+            if (data.get("redo") or {}).get("state") == "pending":
+                raise HTTPException(
+                    status_code=409, detail="Wait for the accurate pass to finish first."
+                )
+            # An imported file holds everyone, so it takes the count of the others
+            people = {"system": req.others, "file": req.others, "mic": req.at_mic}
+            data["people"] = {k: v for k, v in people.items() if v}
+            sidecar.save(data)
     state.redo.add(meeting_id)
     return state.meeting_payload(rec)
 

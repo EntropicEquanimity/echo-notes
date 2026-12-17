@@ -10,6 +10,7 @@ from typing import Callable, Optional
 import numpy as np
 
 CLUSTER_THRESHOLD = 0.5
+MAJOR_SECONDS = 10.0  # with a known head count, a voice heard less than this joins another
 MIN_AUDIO_DURATION = 0.5
 SAMPLE_RATE = 16000
 # The library's default is one thread. Past four, little is gained.
@@ -193,6 +194,59 @@ def cluster_embeddings(
             result[cluster_id] = avg.tolist()
 
     return result
+
+
+def fit_to_count(audio: np.ndarray, turns: list[Turn], embed, count: int) -> list[Turn]:
+    """Regroup the voices found into the number of people the owner says there were.
+
+    Asking the library for that number directly lets a cough or a stray noise take
+    one of the places. So the voices heard for a while are joined first, most alike
+    first, and every short one then goes to whichever it sounds closest to.
+    """
+    seconds: dict[int, float] = {}
+    for turn in turns:
+        seconds[turn.cluster] = seconds.get(turn.cluster, 0.0) + turn.end - turn.start
+    if len(seconds) <= count:
+        return turns
+    found = cluster_embeddings(audio, turns, embed)
+    if not found:
+        return turns
+    vectors = {c: np.asarray(v, dtype=np.float64) for c, v in found.items()}
+    ranked = sorted(vectors, key=lambda c: -seconds[c])
+    major = [c for c in ranked if seconds[c] >= MAJOR_SECONDS]
+    if len(major) < count:
+        major = ranked[:count]
+
+    def _centre(group: list[int]) -> np.ndarray:
+        total = sum(vectors[c] * seconds[c] for c in group)
+        return total / (np.linalg.norm(total) or 1.0)
+
+    groups = [[c] for c in major]
+    centres = [_centre(g) for g in groups]
+    while len(groups) > count:
+        alike = np.array(centres) @ np.array(centres).T
+        np.fill_diagonal(alike, -np.inf)
+        a, b = sorted(np.unravel_index(int(np.argmax(alike)), alike.shape))
+        groups[a] += groups.pop(b)
+        centres.pop(b)
+        centres[a] = _centre(groups[a])
+
+    place = {c: i for i, group in enumerate(groups) for c in group}
+    for c in vectors:
+        if c not in place:
+            place[c] = int(np.argmax(np.array(centres) @ vectors[c]))
+    # A voice too brief to compare goes with whoever spoke nearest in time
+    placed = [t for t in turns if t.cluster in place]
+    return [
+        Turn(
+            t.start,
+            t.end,
+            place[t.cluster]
+            if t.cluster in place
+            else place[min(placed, key=lambda o: abs(o.start - t.start)).cluster],
+        )
+        for t in turns
+    ]
 
 
 class VoiceStore:

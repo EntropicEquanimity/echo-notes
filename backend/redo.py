@@ -8,7 +8,14 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 
-from .speakers import Interrupted, assign_labels, cluster_embeddings, merge_turns
+from .speakers import (
+    Interrupted,
+    Turn,
+    assign_labels,
+    cluster_embeddings,
+    fit_to_count,
+    merge_turns,
+)
 from .storage import Sidecar, TranscriptSegment, safe_id
 from .transcriber import allowed_languages
 
@@ -50,9 +57,20 @@ def set_redo_state(notes_dir: str | Path, meeting_id: str, state: str, error: st
     sidecar.save(data)
 
 
-def _split_channel(channel, audio, transcriber, speakers, store, lock, first_number, on_progress):
+def _split_channel(
+    channel, audio, transcriber, speakers, store, lock, first_number, on_progress, count=None
+):
     """Cut one channel into (start, end, speaker) pieces, plus its voices and name suggestions."""
-    turns = speakers.diarize(audio, on_progress) if speakers.available() else []
+    if not speakers.available():
+        turns = []
+    elif count == 1:  # one person: nothing to tell apart, so skip the slow part
+        turns = [
+            Turn(s / SAMPLE_RATE, e / SAMPLE_RATE, 0) for s, e in transcriber._speech_blocks(audio)
+        ]
+    else:
+        turns = speakers.diarize(audio, on_progress)
+        if count:
+            turns = fit_to_count(audio, turns, speakers.embed, count)
     if not turns:
         name = DEFAULT_SPEAKERS[channel]
         blocks = transcriber._speech_blocks(audio)
@@ -81,7 +99,7 @@ def _split_channel(channel, audio, transcriber, speakers, store, lock, first_num
     return pieces, voices, suggestions
 
 
-def _transcribe_audio(audio_files, transcriber, speakers, store, lock, settings, progress):
+def _transcribe_audio(audio_files, transcriber, speakers, store, lock, settings, progress, people):
     """New transcript segments for every channel, with the voices and suggestions found."""
     channels = []
     voices: dict = {}
@@ -94,7 +112,15 @@ def _transcribe_audio(audio_files, transcriber, speakers, store, lock, settings,
         on_progress(0.0)
         audio, _ = transcriber._decode_audio_file_16k(str(path))
         pieces, found, suggested = _split_channel(
-            channel, audio, transcriber, speakers, store, lock, numbered + 1, on_progress
+            channel,
+            audio,
+            transcriber,
+            speakers,
+            store,
+            lock,
+            numbered + 1,
+            on_progress,
+            people.get(channel),
         )
         numbered += len({name for _, _, name in pieces if name.startswith("Speaker ")})
         channels.append((channel, audio, pieces))
@@ -156,8 +182,10 @@ def run_redo(
         audio_files = existing_audio(notes_dir, meeting_id)
         if not audio_files:
             raise RuntimeError("No saved audio for this meeting.")
+        with storage.lock:
+            people = Sidecar(notes_dir, meeting_id).load().get("people") or {}
         segments, voices, suggestions = _transcribe_audio(
-            audio_files, transcriber, speakers, store, storage.lock, settings, progress
+            audio_files, transcriber, speakers, store, storage.lock, settings, progress, people
         )
 
         with storage.lock:

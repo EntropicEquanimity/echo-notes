@@ -1200,7 +1200,7 @@ select:focus, .input-sm:focus {
   font-size: 13px;
 }
 
-.field input[type="text"], .field select {
+.field input[type="text"], .field input[type="number"], .field select {
   width: 100%;
   padding: 8px 10px;
   background: var(--bg);

@@ -16,7 +16,7 @@ from backend.audio_export import mix_to_mp3
 from backend.config import AppSettings
 from backend.llm import Engine
 from backend.redo import RedoQueue, audio_path, run_redo
-from backend.speakers import Turn, VoiceStore
+from backend.speakers import Turn, VoiceStore, fit_to_count
 from backend.storage import MarkdownStorage, MeetingRecord, Sidecar, TranscriptSegment
 from backend.transcriber import WhisperTranscriber
 
@@ -733,3 +733,77 @@ def test_mix_holds_both_sides_at_their_full_length(tmp_path):
     assert len(audio) / SR == pytest.approx(12.0, abs=0.2)
     assert audio[SR : 2 * SR].mean() == pytest.approx(0.5, abs=0.05)  # both at once
     assert audio[6 * SR : 7 * SR].mean() == pytest.approx(0.2, abs=0.05)  # one has ended
+
+
+# --- the owner says how many people there were ---
+
+
+def _loud(*levels):
+    """Audio whose loudness says who is talking, and the turns that go with it."""
+    audio = np.concatenate([np.full(int(SR * secs), lvl, dtype=np.float32) for lvl, secs in levels])
+    turns, at = [], 0.0
+    for cluster, (_, secs) in enumerate(levels):
+        turns.append(Turn(start=at, end=at + secs, cluster=cluster))
+        at += secs
+    return audio, turns
+
+
+def _embed(audio):
+    """Quiet voices sound like Ana, loud ones like Ben, the very loud one like neither."""
+    peak = np.abs(audio).max()
+    return ANA if peak < 0.2 else BEN if peak < 0.7 else [0.0, 0.0, 1.0, 0.0]
+
+
+def test_a_stray_noise_does_not_take_one_of_the_places():
+    # Ana twice, Ben once, and a short noise unlike either
+    audio, turns = _loud((0.1, 30), (0.5, 30), (0.15, 20), (0.9, 2))
+
+    fitted = fit_to_count(audio, turns, _embed, 2)
+
+    ana, ben, ana_again, noise = [t.cluster for t in fitted]
+    assert ana == ana_again != ben
+    assert noise in (ana, ben)
+    assert [(t.start, t.end) for t in fitted] == [(t.start, t.end) for t in turns]
+
+
+def test_a_voice_too_brief_to_compare_goes_with_its_neighbour():
+    audio, turns = _loud((0.1, 30), (0.5, 30), (0.15, 20), (0.5, 1))
+
+    fitted = fit_to_count(audio, turns, _embed, 2)
+
+    assert fitted[3].cluster == fitted[2].cluster
+
+
+def test_fewer_voices_than_the_count_are_left_alone():
+    audio, turns = _loud((0.1, 30), (0.5, 30))
+
+    assert fit_to_count(audio, turns, _embed, 5) == turns
+
+
+def test_one_person_at_the_microphone_skips_telling_apart(storage):
+    _meeting(storage, channels=("mic",))
+    _write_audio(storage.notes_dir, "m1", "mic")
+    sidecar = Sidecar(storage.notes_dir, "m1")
+    sidecar.save({"people": {"mic": 1}})
+
+    class NoDiarizing(FakeSpeakers):
+        def diarize(self, audio, on_progress=None):
+            raise AssertionError("should not be asked")
+
+    _run(storage, "m1", FakeTranscriber(), NoDiarizing())
+
+    assert _lines(storage) == [("You", "mic", "redone text")]
+    assert sidecar.load()["people"] == {"mic": 1}
+
+
+def test_redo_endpoint_remembers_the_counts(api):
+    _meeting(api.state.storage)
+    _write_audio(api.state.storage.notes_dir, "m1", "system")
+
+    assert api.post("/api/meetings/m1/redo", json={"others": 0}).status_code == 422
+    response = api.post("/api/meetings/m1/redo", json={"others": 2, "at_mic": 1})
+
+    assert response.status_code == 200
+    assert response.json()["people"] == {"system": 2, "file": 2, "mic": 1}
+    assert api.state.redo.wait_idle(10)
+    assert api.get("/api/meetings/m1").json()["people"]["system"] == 2

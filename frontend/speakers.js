@@ -63,6 +63,7 @@ function renderRedoBanner() {
   const failed = status === "failed";
 
   $("save-audio-btn").classList.toggle("hidden", !m?.has_audio);
+  $("redo-speakers-btn").classList.toggle("hidden", !m?.has_audio || status === "pending");
   banner.classList.toggle("hidden", status !== "pending" && !failed);
   banner.classList.toggle("warning-banner", failed);
   banner.classList.toggle("info-banner", !failed);
@@ -97,6 +98,8 @@ async function refreshAfterRedo(meetingId) {
       suggestions: fresh.suggestions,
       translations: fresh.translations,
       has_audio: fresh.has_audio,
+      audio_channels: fresh.audio_channels,
+      people: fresh.people,
     });
     $("detail-seg-badge").textContent = String(fresh.transcript.length);
     renderRedoBanner();
@@ -127,13 +130,39 @@ async function handleRedoMessage(msg) {
   if (msg.stage === "done") await runQueuedSummary(msg.meeting_id);
 }
 
-async function retryRedo() {
+function openPeopleDialog() {
+  const m = state.selectedMeeting;
+  if (!m) return;
+  const channels = m.audio_channels || [];
+  const imported = channels.includes("file");
+  $("people-others-label").textContent = imported
+    ? "People in the recording"
+    : "Other people on the call";
+  $("people-others").value = m.people?.system || m.people?.file || "";
+  $("people-mic").value = m.people?.mic || 1;
+  $("people-mic-field").classList.toggle("hidden", !channels.includes("mic"));
+  $("people-modal").classList.remove("hidden");
+}
+
+function redoWithCount() {
+  const number = (id) => Number.parseInt($(id).value, 10) || null;
+  const body = { others: number("people-others"), at_mic: number("people-mic") };
+  $("people-modal").classList.add("hidden");
+  retryRedo(body);
+}
+
+async function retryRedo(people) {
   const m = state.selectedMeeting;
   if (!m) return;
   delete redoProgress[m.id];
   if (state.settings?.auto_summarize && !m.notes) queueAutoSummary(m.id, { auto_title: false });
   try {
-    const fresh = await api(`/api/meetings/${m.id}/redo`, { method: "POST" });
+    const options = { method: "POST" };
+    if (people) {
+      options.headers = { "Content-Type": "application/json" };
+      options.body = JSON.stringify(people);
+    }
+    const fresh = await api(`/api/meetings/${m.id}/redo`, options);
     if (state.selectedMeeting?.id !== m.id) return;
     state.selectedMeeting.redo = fresh.redo;
     renderRedoBanner();
@@ -283,7 +312,12 @@ function selectedSpokenLanguages() {
 }
 
 function bindSpeakerEvents() {
-  $("redo-retry-btn").addEventListener("click", retryRedo);
+  $("redo-retry-btn").addEventListener("click", () => retryRedo());
+  $("redo-speakers-btn").addEventListener("click", openPeopleDialog);
+  $("people-go-btn").addEventListener("click", redoWithCount);
+  for (const id of ["close-people-btn", "cancel-people-btn"]) {
+    $(id).addEventListener("click", () => $("people-modal").classList.add("hidden"));
+  }
   $("detail-transcript-feed").addEventListener("click", (e) => {
     const btn = e.target.closest(".speaker-btn");
     if (btn && !btn.disabled) openSpeakerDialog(btn.dataset.speaker);

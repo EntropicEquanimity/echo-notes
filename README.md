@@ -10,6 +10,7 @@ A desktop meeting note taker for Windows. It records what you hear (Zoom, Teams,
 - **Remembers speakers.** Name a voice once and later meetings recognize it. When the match is doubtful it asks instead of guessing.
 - **Your choice of AI** for summaries, titles and questions: a local model, or an installed Claude, Cursor, Grok or Antigravity command-line tool.
 - **Download** as text, Markdown, Word, PDF or subtitles, and **Save Audio** as MP3.
+- **Redo Speakers**: say how many people were there and the transcript is redone from the saved audio.
 - **Share** by email draft, formatted copy, Discord webhook or a secret GitHub Gist.
 - **Translate** a transcript with Google Translate.
 - **Plain files.** Each meeting is a Markdown file in `Documents\EchoNotes` that opens in Obsidian or any editor.
