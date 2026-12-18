@@ -17,6 +17,14 @@ logger = logging.getLogger("echo_notes.audio")
 TARGET_SAMPLE_RATE = 16000
 QUIET_SEARCH_SECONDS = 4.0  # how far back a too-long chunk may be cut
 WAV_GAP_TOLERANCE = 0.2  # callback jitter below this is not treated as a gap
+# The live pass hears speech that is quiet for its room. A packet is speech when it is this many
+# times louder than the room, but never when it is below the app's fixed vad_threshold.
+SPEECH_OVER_ROOM = 3.0  # about 10 dB
+ROOM_WINDOW_SECONDS = 8.0  # how far back the room's loudness is judged from
+ROOM_PERCENTILE = 5  # the quiet moments of that window: speech must not become "the room"
+ROOM_MIN_SECONDS = 1.0  # of audio heard before the room is trusted; until then the fixed threshold
+MIN_SPEECH_RMS = 0.0005  # about -66 dBFS: below this is a microphone's own noise, whatever the room
+DEAD_AIR_RMS = 0.00001  # digital silence, which says nothing about the room
 
 
 @dataclass
@@ -194,6 +202,23 @@ class _StreamChunker:
         self._last_voice_wall: float = 0.0
         self.current_level: float = 0.0
         self._last_audio_wall: float = 0.0
+        self._room: deque[tuple[int, float]] = deque()  # (samples, rms) of recent audible packets
+        self._room_samples: int = 0
+
+    def speech_threshold(self) -> float:
+        """The loudness that counts as speech now: lower than vad_threshold in a quiet room."""
+        if self._room_samples < ROOM_MIN_SECONDS * TARGET_SAMPLE_RATE:
+            return self.vad_threshold
+        room = float(np.percentile([rms for _, rms in self._room], ROOM_PERCENTILE))
+        return min(self.vad_threshold, max(MIN_SPEECH_RMS, SPEECH_OVER_ROOM * room))
+
+    def _hear_room(self, samples: int, rms: float) -> None:
+        if rms < DEAD_AIR_RMS:
+            return
+        self._room.append((samples, rms))
+        self._room_samples += samples
+        while self._room_samples - self._room[0][0] >= ROOM_WINDOW_SECONDS * TARGET_SAMPLE_RATE:
+            self._room_samples -= self._room.popleft()[0]
 
     def push_audio(self, samples_16k: np.ndarray, meeting_elapsed: float) -> Optional[AudioChunk]:
         now = time.monotonic()
@@ -206,7 +231,8 @@ class _StreamChunker:
         meter = min(1.0, rms * 8.5)
         self.current_level = max(meter, self.current_level * 0.55)
 
-        is_voice = rms >= self.vad_threshold
+        is_voice = rms >= self.speech_threshold()
+        self._hear_room(samples_16k.size, rms)
 
         if is_voice:
             self._last_voice_wall = now
