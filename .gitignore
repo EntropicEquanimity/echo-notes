@@ -11,3 +11,6 @@ models/
 .worktrees/
 evals/data/
 evals/results/*-quick.*
+
+# installer build output
+installer/build/
