@@ -21,7 +21,7 @@ You do not need to install Python or anything else first. The installer carries 
 
 **You need:** Windows 10 or 11 (64-bit), about 4 GB of free disk space (about 2.3 GB for the program, plus about 1.6 GB for the speech model, which is saved in your user folder under `.cache\huggingface`; if you install the program on another drive, keep about 2 GB free on the drive that holds your user folder too), and an internet connection the first time you open the app. An NVIDIA graphics card makes it much faster but is not required. Use headphones: there is no echo removal, so sound from your speakers would be picked up again by your microphone.
 
-1. Open the [Releases page](https://github.com/EntropicEquanimity/echo-notes/releases) and download `EchoNotes-Setup.exe` from the newest release. It is a large file (about 1 GB). (PLACEHOLDER: no release has been published yet; this step works once one is.) Edge or Chrome may say the file "isn't commonly downloaded", because it is large and unsigned. To keep it, open the browser's downloads list, click the three dots next to the file and choose **Keep** (Edge then asks once more: click **Show more**, then **Keep anyway**).
+1. Open the [Releases page](https://github.com/EntropicEquanimity/echo-notes/releases) and download `EchoNotes-Setup.exe` from the newest release. It is a large file (about 1 GB). No version has been published yet: the download will be on the Releases page once the first one is. Edge or Chrome may say the file "isn't commonly downloaded", because it is large and unsigned. To keep it, open the browser's downloads list, click the three dots next to the file and choose **Keep** (Edge then asks once more: click **Show more**, then **Keep anyway**).
 2. Stop any recording and close Echo Notes before you run the installer. If it is still open, the installer ends it without letting it save, so a meeting that is still being recorded would not be saved.
 3. Double-click `EchoNotes-Setup.exe`.
 4. Windows may show a blue box that says **Windows protected your PC** and "Unknown publisher". Click **More info**, then **Run anyway**. This appears because the installer is not signed with a paid code-signing certificate, not because anything harmful was found. If you want to be sure the file is the one that was published, see "Check the download" below.
@@ -30,7 +30,7 @@ You do not need to install Python or anything else first. The installer carries 
 
 **The first time you open it**, Echo Notes downloads its speech recognition model (Whisper `large-v3-turbo`, about 1.6 GB) from Hugging Face into `%USERPROFILE%\.cache\huggingface` and shows the progress. This happens once. If there is no internet, the app says the model could not be downloaded and offers to try again.
 
-**Check the download (optional).** PLACEHOLDER: the release page will show the file's SHA-256 checksum, with the same value in `EchoNotes-Setup.exe.sha256` next to the installer. In PowerShell, run the line below and compare the result with that value, ignoring upper and lower case (PowerShell prints capital letters). If they differ, do not run the file.
+**Check the download (optional).** Each release will list the installer's SHA-256 checksum, with the same value in an `EchoNotes-Setup.exe.sha256` file next to it (none exists yet, as nothing has been released). In PowerShell, run the line below and compare the result with that value, ignoring upper and lower case (PowerShell prints capital letters). If they differ, do not run the file.
 
 ```powershell
 Get-FileHash "$env:USERPROFILE\Downloads\EchoNotes-Setup.exe" -Algorithm SHA256
@@ -76,6 +76,8 @@ Then start it with `start_echo_notes.bat`, or:
 ```
 
 Closing the window quits the app, including any AI server it started.
+
+To build `EchoNotes-Setup.exe` yourself, run `installer\build.ps1` (its help block lists what it needs).
 
 ## The AI engine
 
