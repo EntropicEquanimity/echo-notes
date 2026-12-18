@@ -15,14 +15,44 @@ A desktop meeting note taker for Windows. It records what you hear (Zoom, Teams,
 - **Translate** a transcript with Google Translate.
 - **Plain files.** Each meeting is a Markdown file in `Documents\EchoNotes` that opens in Obsidian or any editor.
 
-## Requirements
+## Download and install
+
+You do not need to install Python or anything else first. The installer carries everything the app needs.
+
+**You need:** Windows 10 or 11 (64-bit), about 4 GB of free disk space, and an internet connection the first time you open the app. An NVIDIA graphics card makes it much faster but is not required. Use headphones: there is no echo removal, so sound from your speakers would be picked up again by your microphone.
+
+1. Open the [Releases page](https://github.com/EntropicEquanimity/echo-notes/releases) and download `EchoNotes-Setup.exe` from the newest release. It is a large file (over 1 GB).
+2. Double-click `EchoNotes-Setup.exe`.
+3. Windows may show a blue box that says **Windows protected your PC** and "Unknown publisher". Click **More info**, then **Run anyway**. This appears because the installer is not signed with a paid code-signing certificate, not because anything harmful was found. If you want to be sure the file is the one that was published, see "Check the download" below.
+4. Click through the installer. It does not ask for an administrator password: it installs for your Windows account only, into `%LOCALAPPDATA%\Programs\EchoNotes`. You can tick "Create a desktop shortcut" if you want one.
+5. Leave **Launch Echo Notes** ticked on the last page, or later open **Echo Notes** from the Start menu.
+
+**The first time you open it**, Echo Notes downloads its speech recognition model (Whisper `large-v3-turbo`, about 1.5 GB) from Hugging Face and shows the progress. This happens once. If there is no internet, the app says the model could not be downloaded and offers to try again.
+
+**Check the download (optional).** The release page lists the file's SHA-256 checksum, and the same value is in `EchoNotes-Setup.exe.sha256` next to it. In PowerShell, run the line below and compare the result with that value. If they differ, do not run the file.
+
+```powershell
+Get-FileHash "$env:USERPROFILE\Downloads\EchoNotes-Setup.exe" -Algorithm SHA256
+```
+
+**Updating.** Download the newer `EchoNotes-Setup.exe` and run it over the old one. If Echo Notes is open, the installer closes it first. Your settings, voices, meetings and the downloaded speech model are kept.
+
+**Uninstalling.** Open Windows **Settings**, then **Apps**, find **Echo Notes** and click **Uninstall**. This removes the program. It leaves these behind, so a later install picks up where you left off; delete them yourself if you want them gone:
+
+- Your meetings, audio and remembered voices (`speakers.json`): `Documents\EchoNotes`, or the folder you chose in Settings
+- Your settings (`config.json`, which can hold an API key or webhook) and the speaker models: `%LOCALAPPDATA%\Programs\EchoNotes\app`
+- The speech model, about 1.5 GB: `%USERPROFILE%\.cache\huggingface`
+
+**What leaves your PC** is the same as for a developer install: see [What leaves your PC](#what-leaves-your-pc). The installer itself sends nothing; the app's first launch downloads the speech model from Hugging Face.
+
+## Developer setup
+
+You need:
 
 - Windows 10 or 11
 - Python 3.14 (the version it is tested on)
 - An NVIDIA GPU is strongly recommended. Without one, speech recognition runs on the CPU and is much slower.
 - Headphones. There is no echo removal, so speakers would be picked up again by your microphone.
-
-## Setup
 
 ```powershell
 git clone https://github.com/EntropicEquanimity/echo-notes.git
@@ -74,7 +104,7 @@ Translation uses Google's free web address out of the box. It is unofficial, can
 
 Also:
 
-- **Downloads.** Setup fetches the models from GitHub and Hugging Face. Each time Whisper is loaded, the library also asks Hugging Face whether the model has changed. No audio or text is sent.
+- **Downloads.** Setup fetches the models from GitHub and Hugging Face (the installed app fetches only the speech model, from Hugging Face, on first launch). Each time Whisper is loaded, the library also asks Hugging Face whether the model has changed. No audio or text is sent.
 - **Automatic notes.** With automatic summaries on (the default), the chosen engine gets each transcript after the meeting without asking again. With the local engine, it goes to whatever Server URL you set.
 
 ## Security design
@@ -203,7 +233,7 @@ Results are written to `evals\results` as JSON and Markdown, and `--update-readm
 - Notes and transcripts: `Documents\EchoNotes` (change it in Settings)
 - Voice fingerprints: `speakers.json` in the same folder. Rename or forget people in Settings.
 - Audio: kept in the `audio` folder there (about 230 MB per hour). **Save Audio** on a meeting gives one MP3. Untick **Keep audio** in Settings to delete it after the second pass
-- Settings, including any API key or webhook: `config.json` next to the app, which Git ignores
+- Settings, including any API key or webhook: `config.json` next to the app (in an installed copy, `%LOCALAPPDATA%\Programs\EchoNotes\app`), which Git ignores
 
 Tell people when you are recording them. The law where you are may require their consent.
 
