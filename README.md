@@ -114,15 +114,70 @@ Read the numbers with these limits in mind:
 - Numbers are not normalised, so "5" against "five" counts as an error. Chinese is converted to simplified characters on both sides, so the choice of script is not scored.
 
 <!-- evals:start -->
-**PENDING: the full run has not been done yet, so no numbers are quoted here.**
+- Date: 2026-12-18
+- Ran on the GPU. CPU: Intel(R) Core(TM) i7-10700K CPU @ 3.80GHz, 64 GB RAM. GPU: NVIDIA GeForce RTX 3060 Ti (8192 MiB, driver 621.01). OS: Windows 10 (10.0.19045)
+- Whisper `large-v3-turbo` (revision 0a363e9161cb), faster-whisper 1.2.1, CTranslate2 4.9.1, sherpa-onnx 2.0.4, Python 3.14.2
+- Speaker models (SHA-256 prefix): `model.onnx` 220ad67ca923, `3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx` 53cab20ba8f2
+- App commit 0531b6b; command: `python evals/run.py --full --device cuda --model large-v3-turbo --models-dir <dir>`
 
-| What | Result |
-|---|---|
-| Transcription errors, live pass and careful pass (English, Mandarin, Tagalog) | PENDING |
-| Code-switching, English with Mandarin or Tagalog | PENDING |
-| Speaker separation, diarization error rate | PENDING |
-| Speaker memory, named correctly and asked when unsure | PENDING |
-| Speed, real-time factor on GPU and CPU | PENDING |
+### Transcription errors (FLEURS test split)
+
+Lower is better. The live pass is the rough transcript shown during a meeting; the careful pass redoes it from the saved audio afterwards. Single sentences are joined into recordings with silence between them, after each is brought to one speaking level (-26 dBFS). The last measured column repeats the live pass on the files as published: many are very quiet, and the live pass only hears audio above a fixed loudness.
+
+| Language | Measure | Live pass | Careful pass | Live pass, as published | Sample |
+| --- | --- | --- | --- | --- | --- |
+| English | word error rate | 4.5% | 6.0% | 70.1% | 100 clips in 5 recordings, 18.4 min |
+| Mandarin | character error rate | 8.7% | 9.5% | 11.3% | 100 clips in 5 recordings, 21.1 min |
+| Tagalog | word error rate | 13.4% | 12.4% | 13.8% | 100 clips in 5 recordings, 31.0 min |
+
+### Code-switching (mixed-token error rate)
+
+Lower is better. Chinese is scored by character and other languages by word. Each item is two FLEURS clips joined with the given pause, not one person changing language mid-sentence, so treat it as an approximation of real code-switching.
+
+| Languages | Pause at the switch | Live pass | Careful pass | Sample |
+| --- | --- | --- | --- | --- |
+| English + Mandarin | 0.3 s | 17.8% | 7.3% | 20 items, 6.6 min |
+| English + Mandarin | 1.5 s | 6.3% | 6.5% | 20 items, 7.0 min |
+| English + Tagalog | 0.3 s | 12.4% | 9.1% | 20 items, 8.8 min |
+| English + Tagalog | 1.5 s | 9.9% | 9.6% | 20 items, 9.2 min |
+
+### Speaker separation (diarization error rate, AMI meetings)
+
+Lower is better. DER is missed speech, false alarms and speech given to the wrong person, over the reference speech time. DER scores every moment, overlaps included; lenient skips 0.25 s on each side of every reference boundary and all overlapped speech. "Redo Speakers" is the app's button that regroups the voices once the number of people is given.
+
+| Meeting | People | Voices found | DER | DER, lenient | Voices after Redo Speakers | DER (redo) | DER, lenient (redo) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| ES2004a | 4 | 24 | 48.5% | 32.2% | 4 | 20.9% | 7.3% |
+| ES2004b | 4 | 30 | 38.1% | 26.0% | 4 | 13.6% | 4.3% |
+| IS1009a | 4 | 30 | 77.4% | 68.9% | 4 | 25.6% | 14.1% |
+| IS1009b | 4 | 34 | 36.2% | 22.3% | 4 | 28.0% | 20.8% |
+| TS3003a | 4 | 42 | 61.7% | 53.1% | 4 | 22.0% | 14.0% |
+| TS3003b | 4 | 33 | 38.8% | 29.1% | 4 | 12.1% | 5.3% |
+| EN2002a | 4 | 96 | 76.9% | 63.6% | 4 | 25.7% | 7.0% |
+| EN2002b | 4 | 77 | 66.4% | 48.9% | 4 | 33.9% | 17.8% |
+| Overall |  |  | 54.2% | 38.7% |  | 22.7% | 10.8% |
+
+Sample: 8 meetings, 232.2 min of audio.
+
+### Speaker memory (AMI meetings)
+
+"Asked" means the app numbered the voice and suggested a name instead of applying it. For a voice never heard before, leaving it unnamed is the right answer.
+
+| Voice | Named correctly | Named wrongly | Asked, right name | Asked, wrong name | Left unnamed | Not separated | Trials |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Remembered | 8 (50%) | 0 (0%) | 0 (0%) | 0 (0%) | 8 (50%) | 0 (0%) | 16 |
+| Never heard before | 0 (0%) | 0 (0%) | 0 (0%) | 0 (0%) | 16 (100%) | 0 (0%) | 16 |
+
+Sample: 16 people remembered from the first meeting of 4 series, 0 could not be remembered. Each unknown voice was compared with 12 people from the other series.
+
+### Speed (real-time factor)
+
+Processing time divided by audio length, with the model already loaded; lower is faster. Speaker separation runs on the CPU on either device (the sherpa-onnx package has no CUDA), and the careful pass includes it.
+
+| Whisper on | Live pass | Careful pass | Speaker separation alone | Sample |
+| --- | --- | --- | --- | --- |
+| GPU | 0.058 | 0.126 | 0.067 | 70.4 min transcribed, 232.2 min diarized |
+| CPU | 1.178 | 1.268 | as above | 1.7 min transcribed |
 <!-- evals:end -->
 
 ### Run it

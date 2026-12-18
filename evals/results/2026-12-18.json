@@ -1,0 +1,639 @@
+{
+  "date": "2026-12-18",
+  "mode": "full",
+  "complete": true,
+  "command": "python evals/run.py --full --device cuda --model large-v3-turbo --models-dir <dir>",
+  "app_commit": "0531b6b3bb1c56c69abee1bea9d52c937d135699",
+  "app_dirty": false,
+  "device": "cuda",
+  "hardware": {
+    "os": "Windows 10 (10.0.19045)",
+    "cpu": "Intel(R) Core(TM) i7-10700K CPU @ 3.80GHz",
+    "ram_gb": 64,
+    "gpu": "NVIDIA GeForce RTX 3060 Ti (8192 MiB, driver 621.01)"
+  },
+  "versions": {
+    "python": "3.14.2",
+    "faster_whisper": "1.2.1",
+    "ctranslate2": "4.9.1",
+    "sherpa_onnx": "2.0.4",
+    "whisper_model": "large-v3-turbo",
+    "whisper_revision": "0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf",
+    "speaker_models": {
+      "model.onnx": "220ad67ca923",
+      "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx": "53cab20ba8f2"
+    }
+  },
+  "settings": {
+    "languages": [
+      "en",
+      "tl",
+      "zh"
+    ],
+    "chinese_script": "traditional"
+  },
+  "sections": {
+    "transcription": {
+      "en": {
+        "unit": "word",
+        "clips": 100,
+        "recordings": 5,
+        "audio_seconds": 1102.3,
+        "live": {
+          "rate": 0.04471931493815414,
+          "errors": 94,
+          "substitutions": 63,
+          "deletions": 22,
+          "insertions": 9,
+          "ref_units": 2102
+        },
+        "careful": {
+          "rate": 0.05994291151284491,
+          "errors": 126,
+          "substitutions": 60,
+          "deletions": 23,
+          "insertions": 43,
+          "ref_units": 2102
+        },
+        "live_as_published": {
+          "rate": 0.7007611798287345,
+          "errors": 1473,
+          "substitutions": 21,
+          "deletions": 1449,
+          "insertions": 3,
+          "ref_units": 2102
+        }
+      },
+      "zh": {
+        "unit": "char",
+        "clips": 100,
+        "recordings": 5,
+        "audio_seconds": 1264.6,
+        "live": {
+          "rate": 0.08675166297117516,
+          "errors": 313,
+          "substitutions": 136,
+          "deletions": 150,
+          "insertions": 27,
+          "ref_units": 3608
+        },
+        "careful": {
+          "rate": 0.09451219512195122,
+          "errors": 341,
+          "substitutions": 162,
+          "deletions": 151,
+          "insertions": 28,
+          "ref_units": 3608
+        },
+        "live_as_published": {
+          "rate": 0.11335920177383592,
+          "errors": 409,
+          "substitutions": 146,
+          "deletions": 233,
+          "insertions": 30,
+          "ref_units": 3608
+        }
+      },
+      "tl": {
+        "unit": "word",
+        "clips": 100,
+        "recordings": 5,
+        "audio_seconds": 1857.7,
+        "live": {
+          "rate": 0.13431107680432267,
+          "errors": 348,
+          "substitutions": 261,
+          "deletions": 39,
+          "insertions": 48,
+          "ref_units": 2591
+        },
+        "careful": {
+          "rate": 0.12350443844075647,
+          "errors": 320,
+          "substitutions": 245,
+          "deletions": 32,
+          "insertions": 43,
+          "ref_units": 2591
+        },
+        "live_as_published": {
+          "rate": 0.1381705905055963,
+          "errors": 358,
+          "substitutions": 259,
+          "deletions": 48,
+          "insertions": 51,
+          "ref_units": 2591
+        }
+      }
+    },
+    "codeswitch": [
+      {
+        "pair": "en+zh",
+        "pause_seconds": 0.3,
+        "items": 20,
+        "audio_seconds": 398.6,
+        "live": {
+          "rate": 0.17773620205799812,
+          "errors": 190,
+          "substitutions": 77,
+          "deletions": 106,
+          "insertions": 7,
+          "ref_units": 1069
+        },
+        "careful": {
+          "rate": 0.07296538821328344,
+          "errors": 78,
+          "substitutions": 56,
+          "deletions": 10,
+          "insertions": 12,
+          "ref_units": 1069
+        }
+      },
+      {
+        "pair": "en+zh",
+        "pause_seconds": 1.5,
+        "items": 20,
+        "audio_seconds": 422.6,
+        "live": {
+          "rate": 0.0626753975678204,
+          "errors": 67,
+          "substitutions": 52,
+          "deletions": 9,
+          "insertions": 6,
+          "ref_units": 1069
+        },
+        "careful": {
+          "rate": 0.06454630495790459,
+          "errors": 69,
+          "substitutions": 52,
+          "deletions": 10,
+          "insertions": 7,
+          "ref_units": 1069
+        }
+      },
+      {
+        "pair": "en+tl",
+        "pause_seconds": 0.3,
+        "items": 20,
+        "audio_seconds": 530.4,
+        "live": {
+          "rate": 0.12401352874859076,
+          "errors": 110,
+          "substitutions": 62,
+          "deletions": 38,
+          "insertions": 10,
+          "ref_units": 887
+        },
+        "careful": {
+          "rate": 0.09131905298759865,
+          "errors": 81,
+          "substitutions": 65,
+          "deletions": 6,
+          "insertions": 10,
+          "ref_units": 887
+        }
+      },
+      {
+        "pair": "en+tl",
+        "pause_seconds": 1.5,
+        "items": 20,
+        "audio_seconds": 554.4,
+        "live": {
+          "rate": 0.0992108229988726,
+          "errors": 88,
+          "substitutions": 68,
+          "deletions": 10,
+          "insertions": 10,
+          "ref_units": 887
+        },
+        "careful": {
+          "rate": 0.09582863585118377,
+          "errors": 85,
+          "substitutions": 67,
+          "deletions": 7,
+          "insertions": 11,
+          "ref_units": 887
+        }
+      }
+    ],
+    "diarization": {
+      "meetings": [
+        {
+          "meeting": "ES2004a",
+          "audio_seconds": 1049.4,
+          "speakers": 4,
+          "found": 24,
+          "found_redo": 4,
+          "app": {
+            "strict": {
+              "der": 0.48499703616161743,
+              "missed": 112.27204292297418,
+              "false_alarm": 39.76403713226336,
+              "confusion": 295.82473304748504,
+              "total": 923.4300000000003
+            },
+            "forgiving": {
+              "der": 0.3215728883546764,
+              "missed": 23.379778747558582,
+              "false_alarm": 14.326989402771545,
+              "confusion": 142.06533935546838,
+              "total": 559.0400000000006
+            }
+          },
+          "redo": {
+            "strict": {
+              "der": 0.20878106034803973,
+              "missed": 132.2881269073492,
+              "false_alarm": 29.99575832366964,
+              "confusion": 30.51080932617153,
+              "total": 923.4300000000003
+            },
+            "forgiving": {
+              "der": 0.07338276896124717,
+              "missed": 23.379778747558582,
+              "false_alarm": 10.234010887146468,
+              "confusion": 7.410113525390614,
+              "total": 559.0400000000006
+            }
+          }
+        },
+        {
+          "meeting": "ES2004b",
+          "audio_seconds": 2345.5,
+          "speakers": 4,
+          "found": 30,
+          "found_redo": 4,
+          "app": {
+            "strict": {
+              "der": 0.381461129455779,
+              "missed": 137.64981930017532,
+              "false_alarm": 95.75078636169407,
+              "confusion": 618.4211694693581,
+              "total": 2233.0500000000006
+            },
+            "forgiving": {
+              "der": 0.26020051231176095,
+              "missed": 20.489355943203158,
+              "false_alarm": 39.64080528259393,
+              "confusion": 361.30099653482296,
+              "total": 1619.6399999999983
+            }
+          },
+          "redo": {
+            "strict": {
+              "der": 0.1360908430413445,
+              "missed": 164.73874508142677,
+              "false_alarm": 84.01083946228145,
+              "confusion": 55.148072509766195,
+              "total": 2233.0500000000006
+            },
+            "forgiving": {
+              "der": 0.04334434855496922,
+              "missed": 20.489355943203158,
+              "false_alarm": 36.77156455993767,
+              "confusion": 12.941320190429437,
+              "total": 1619.6399999999983
+            }
+          }
+        },
+        {
+          "meeting": "IS1009a",
+          "audio_seconds": 838.8,
+          "speakers": 4,
+          "found": 30,
+          "found_redo": 4,
+          "app": {
+            "strict": {
+              "der": 0.7741546171495051,
+              "missed": 53.034515380859595,
+              "false_alarm": 48.2672763824462,
+              "confusion": 437.4324063110351,
+              "total": 695.9000000000003
+            },
+            "forgiving": {
+              "der": 0.6885088818406194,
+              "missed": 9.688543090820275,
+              "false_alarm": 18.286379470825125,
+              "confusion": 277.24106475830126,
+              "total": 443.30000000000007
+            }
+          },
+          "redo": {
+            "strict": {
+              "der": 0.2555835181739344,
+              "missed": 67.49452407836927,
+              "false_alarm": 39.811013870239066,
+              "confusion": 70.5550323486327,
+              "total": 695.9000000000003
+            },
+            "forgiving": {
+              "der": 0.14129998456428697,
+              "missed": 9.688543090820275,
+              "false_alarm": 14.053013992309445,
+              "confusion": 38.896726074218705,
+              "total": 443.30000000000007
+            }
+          }
+        },
+        {
+          "meeting": "IS1009b",
+          "audio_seconds": 2052.3,
+          "speakers": 4,
+          "found": 34,
+          "found_redo": 4,
+          "app": {
+            "strict": {
+              "der": 0.3622013199904512,
+              "missed": 119.7030345153809,
+              "false_alarm": 67.04804840087874,
+              "confusion": 531.4832685852055,
+              "total": 1982.9700000000003
+            },
+            "forgiving": {
+              "der": 0.2231045621653822,
+              "missed": 16.18897552490276,
+              "false_alarm": 16.57928100585916,
+              "confusion": 289.74277435302815,
+              "total": 1445.5600000000009
+            }
+          },
+          "redo": {
+            "strict": {
+              "der": 0.2803967174534122,
+              "missed": 152.22477523803684,
+              "false_alarm": 53.11254425048779,
+              "confusion": 350.6809593200682,
+              "total": 1982.9700000000003
+            },
+            "forgiving": {
+              "der": 0.20771606706247556,
+              "missed": 16.18897552490276,
+              "false_alarm": 11.116486816406322,
+              "confusion": 272.9605755615233,
+              "total": 1445.5600000000009
+            }
+          }
+        },
+        {
+          "meeting": "TS3003a",
+          "audio_seconds": 1505.6,
+          "speakers": 4,
+          "found": 42,
+          "found_redo": 4,
+          "app": {
+            "strict": {
+              "der": 0.6165668334390427,
+              "missed": 109.46788690948475,
+              "false_alarm": 42.03739139556913,
+              "confusion": 481.07009639739977,
+              "total": 1025.9639999999995
+            },
+            "forgiving": {
+              "der": 0.5312403493473735,
+              "missed": 58.50130363464433,
+              "false_alarm": 18.080460052490324,
+              "confusion": 363.91423414611813,
+              "total": 829.1840000000004
+            }
+          },
+          "redo": {
+            "strict": {
+              "der": 0.21953502643294842,
+              "missed": 115.21059049987795,
+              "false_alarm": 32.71093261718793,
+              "confusion": 77.3135107421875,
+              "total": 1025.9639999999995
+            },
+            "forgiving": {
+              "der": 0.14016768112709752,
+              "missed": 58.50130363464433,
+              "false_alarm": 13.57029785156277,
+              "confusion": 44.153197021484175,
+              "total": 829.1840000000004
+            }
+          }
+        },
+        {
+          "meeting": "TS3003b",
+          "audio_seconds": 2210.3,
+          "speakers": 4,
+          "found": 33,
+          "found_redo": 4,
+          "app": {
+            "strict": {
+              "der": 0.38802745063695854,
+              "missed": 79.64570388793999,
+              "false_alarm": 113.31977710723847,
+              "confusion": 513.4384928894049,
+              "total": 1820.500000000001
+            },
+            "forgiving": {
+              "der": 0.29100543410656615,
+              "missed": 19.775200500488296,
+              "false_alarm": 57.575374031066644,
+              "confusion": 358.00810516357234,
+              "total": 1496.0499999999965
+            }
+          },
+          "redo": {
+            "strict": {
+              "der": 0.12098548109666993,
+              "missed": 85.77434158325246,
+              "false_alarm": 107.92261981964079,
+              "confusion": 26.557106933594454,
+              "total": 1820.500000000001
+            },
+            "forgiving": {
+              "der": 0.05336097022962085,
+              "missed": 19.775200500488296,
+              "false_alarm": 54.689509773254144,
+              "confusion": 5.36596923828165,
+              "total": 1496.0499999999965
+            }
+          }
+        },
+        {
+          "meeting": "EN2002a",
+          "audio_seconds": 2142.7,
+          "speakers": 4,
+          "found": 96,
+          "found_redo": 4,
+          "app": {
+            "strict": {
+              "der": 0.7686602304850464,
+              "missed": 322.7972771644586,
+              "false_alarm": 99.97524485789125,
+              "confusion": 1522.1377127647415,
+              "total": 2530.2599999999975
+            },
+            "forgiving": {
+              "der": 0.6360620638110096,
+              "missed": 20.82546371459918,
+              "false_alarm": 30.090510589703385,
+              "confusion": 658.1978175354006,
+              "total": 1114.8499999999988
+            }
+          },
+          "redo": {
+            "strict": {
+              "der": 0.2569637672597377,
+              "missed": 422.804157199859,
+              "false_alarm": 75.93464240275206,
+              "confusion": 151.4463421440122,
+              "total": 2530.2599999999975
+            },
+            "forgiving": {
+              "der": 0.06976139485206417,
+              "missed": 20.82546371459918,
+              "false_alarm": 23.77215254984761,
+              "confusion": 33.17587478637687,
+              "total": 1114.8499999999988
+            }
+          }
+        },
+        {
+          "meeting": "EN2002b",
+          "audio_seconds": 1786.8,
+          "speakers": 4,
+          "found": 77,
+          "found_redo": 4,
+          "app": {
+            "strict": {
+              "der": 0.6643068649600714,
+              "missed": 214.81929328918466,
+              "false_alarm": 75.89010700225873,
+              "confusion": 1000.3311333465574,
+              "total": 1943.4399999999996
+            },
+            "forgiving": {
+              "der": 0.48897744694990286,
+              "missed": 13.857159347534381,
+              "false_alarm": 28.255422477722284,
+              "confusion": 401.4046318817145,
+              "total": 907.0300000000016
+            }
+          },
+          "redo": {
+            "strict": {
+              "der": 0.33853133399101976,
+              "missed": 317.11173271179234,
+              "false_alarm": 56.632104682923085,
+              "confusion": 284.17149833679184,
+              "total": 1943.4399999999996
+            },
+            "forgiving": {
+              "der": 0.17764541630014016,
+              "missed": 13.857159347534381,
+              "false_alarm": 22.435652580261554,
+              "confusion": 124.83691001892049,
+              "total": 907.0300000000016
+            }
+          }
+        }
+      ],
+      "overall": {
+        "app": {
+          "strict": {
+            "der": 0.5420982604573175,
+            "missed": 1149.389573370458,
+            "false_alarm": 582.05266864024,
+            "confusion": 5400.139012811187,
+            "total": 13155.514
+          },
+          "forgiving": {
+            "der": 0.3871122884607271,
+            "missed": 182.70578050375096,
+            "false_alarm": 222.8352223130324,
+            "confusion": 2851.8749637284263,
+            "total": 8414.653999999997
+          }
+        },
+        "redo": {
+          "strict": {
+            "der": 0.22683726233656631,
+            "missed": 1457.646993299964,
+            "false_alarm": 480.1304554291818,
+            "confusion": 1046.3833316612247,
+            "total": 13155.514
+          },
+          "forgiving": {
+            "der": 0.10803642739571971,
+            "missed": 182.70578050375096,
+            "false_alarm": 186.64268901072597,
+            "confusion": 539.7406864166252,
+            "total": 8414.653999999997
+          }
+        }
+      }
+    },
+    "memory": {
+      "known": {
+        "not_separated": 0,
+        "asked_right": 0,
+        "asked_wrong": 0,
+        "unnamed": 8,
+        "named_right": 8,
+        "named_wrong": 0,
+        "trials": 16
+      },
+      "unknown": {
+        "not_separated": 0,
+        "asked_right": 0,
+        "asked_wrong": 0,
+        "unnamed": 16,
+        "named_right": 0,
+        "named_wrong": 0,
+        "trials": 16
+      },
+      "enrolled": 16,
+      "not_enrolled": 0,
+      "series": [
+        "ES2004",
+        "IS1009",
+        "TS3003",
+        "EN2002"
+      ],
+      "unknown_store_sizes": [
+        12,
+        12,
+        12,
+        12
+      ]
+    },
+    "speed": {
+      "runs": [
+        {
+          "device": "cuda",
+          "live": {
+            "seconds": 243.61,
+            "audio_seconds": 4224.7,
+            "rtf": 0.057663479120182826
+          },
+          "careful": {
+            "seconds": 533.09,
+            "audio_seconds": 4224.7,
+            "rtf": 0.1261846971353755
+          },
+          "diarization": {
+            "seconds": 939.32,
+            "audio_seconds": 13931.5,
+            "rtf": 0.06742381539083608
+          }
+        },
+        {
+          "device": "cpu",
+          "live": {
+            "seconds": 123.13,
+            "audio_seconds": 104.5,
+            "rtf": 1.1784721573510653
+          },
+          "careful": {
+            "seconds": 132.5,
+            "audio_seconds": 104.5,
+            "rtf": 1.268191623277429
+          },
+          "diarization": null
+        }
+      ]
+    }
+  }
+}
