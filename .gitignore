@@ -11,3 +11,9 @@ models/
 .worktrees/
 evals/data/
 evals/results/*-quick.*
+
+# installer build output
+installer/build/
+
+# installer output (the built EchoNotes-Setup.exe)
+installer/output/

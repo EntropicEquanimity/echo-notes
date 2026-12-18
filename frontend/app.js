@@ -380,6 +380,42 @@ function updateRecorderControlsUI() {
   $("mic-device-select").disabled = state.isRecording;
 }
 
+function formatMB(bytes) {
+  const mb = bytes / (1024 * 1024);
+  return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`;
+}
+
+// The failure banner: the reason from the server (first line, cut short), then what to check
+function downloadErrorText(error) {
+  let reason = String(error || "").split("\n")[0].trim().replace(/\.+$/, "");
+  if (!reason) reason = "unknown error";
+  if (reason.length > 120) reason = reason.slice(0, 119) + "\u2026";
+  return `Could not download the speech model: ${reason}. ` +
+    "Check your internet connection and free disk space, then try again.";
+}
+
+// First launch: the speech model downloads once; show how far it is, or why it failed.
+function renderWhisperDownload(w) {
+  const banner = $("whisper-banner");
+  const dl = w.download || {};
+  const downloading = !!dl.active;
+  const failed = !downloading && !!dl.error && !w.loaded;
+  banner.classList.toggle("hidden", !downloading && !failed);
+  banner.classList.toggle("whisper-banner-error", failed);
+  $("whisper-banner-spinner").classList.toggle("hidden", !downloading);
+  $("whisper-retry-btn").classList.toggle("hidden", !failed);
+  if (downloading) {
+    const total = dl.total_bytes || 0;
+    const percent = total ? Math.min(100, Math.floor((dl.done_bytes / total) * 100)) : 0;
+    $("whisper-banner-text").textContent = total
+      ? `Downloading the speech model (one time only): ${formatMB(dl.done_bytes)} of ${formatMB(total)} (${percent}%)`
+      : "Downloading the speech model (one time only)...";
+  } else if (failed) {
+    $("whisper-banner-text").textContent = downloadErrorText(dl.error);
+  }
+  return downloading ? "downloading" : failed ? "failed" : "";
+}
+
 // --- Load Initial Data ---
 async function refreshHealth() {
   try {
@@ -387,7 +423,14 @@ async function refreshHealth() {
     const w = h.whisper;
     const wDot = $("whisper-dot");
     const wText = $("whisper-status-text");
-    if (w.loading) {
+    const download = renderWhisperDownload(w);
+    if (download === "downloading") {
+      wDot.className = "dot dot-warn";
+      wText.textContent = "Downloading model...";
+    } else if (download === "failed") {
+      wDot.className = "dot dot-warn";
+      wText.textContent = "Model not downloaded";
+    } else if (w.loading) {
       wDot.className = "dot dot-warn";
       wText.textContent = "Loading model...";
     } else if (w.loaded) {
@@ -1270,6 +1313,27 @@ async function init() {
   await Promise.all([loadDevices(), loadMeetings(), refreshHealth()]);
   connectWebSocket();
   setInterval(refreshHealth, 15000);
+  // Poll every second while the speech model downloads so the numbers move, and for the
+  // first 10 seconds after page load so a download that starts at launch shows up at once
+  const pageLoaded = Date.now();
+  setInterval(() => {
+    if (!$("whisper-banner").classList.contains("hidden") || Date.now() - pageLoaded < 10000) {
+      refreshHealth();
+    }
+  }, 1000);
+  $("whisper-retry-btn").addEventListener("click", async () => {
+    $("whisper-retry-btn").disabled = true;
+    try {
+      const pending = api("/api/whisper/preload", { method: "POST" });
+      setTimeout(refreshHealth, 500);
+      await pending;
+    } catch (err) {
+      console.error("Speech model retry failed:", err);
+    } finally {
+      $("whisper-retry-btn").disabled = false;
+      refreshHealth();
+    }
+  });
 }
 
 init();
