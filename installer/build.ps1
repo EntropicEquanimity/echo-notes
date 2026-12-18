@@ -5,7 +5,7 @@
 .DESCRIPTION
   1. Builds the private Python runtime into installer\build\runtime (build_runtime.ps1), but only
      when it is missing or -Rebuild is given: it downloads Python and about 2.3 GB of packages.
-     Pass -Rebuild after requirements.txt changes.
+     -Rebuild is required after requirements.txt changes: without it the old packages are shipped.
   2. Stages the app from the committed files (HEAD) into installer\build\app (stage_app.ps1),
      downloading the two speaker models. Commit your changes first: uncommitted edits are not
      staged.
