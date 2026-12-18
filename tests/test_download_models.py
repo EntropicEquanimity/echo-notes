@@ -59,3 +59,73 @@ def test_cli_flags_parse():
     args = dm.parse_args([])
     assert args.dest is None
     assert args.whisper is True
+
+
+def _fake_download(content: bytes):
+    def urlretrieve(url, filename):
+        Path(filename).write_bytes(content)
+        return filename, None
+    return urlretrieve
+
+
+def test_fetch_keeps_a_download_whose_hash_matches(tmp_path, monkeypatch):
+    dm = load_script()
+    import hashlib
+
+    content = b"speaker model bytes"
+    monkeypatch.setattr(dm, "SHA256", {"model.onnx": hashlib.sha256(content).hexdigest()})
+    monkeypatch.setattr(dm.urllib.request, "urlretrieve", _fake_download(content))
+
+    dm.fetch("https://example.invalid/model.onnx", tmp_path / "model.onnx")
+
+    assert (tmp_path / "model.onnx").read_bytes() == content
+    assert not (tmp_path / "model.onnx.part").exists()
+
+
+def test_fetch_deletes_a_download_whose_hash_differs_and_fails_loudly(tmp_path, monkeypatch):
+    dm = load_script()
+    import pytest
+
+    monkeypatch.setattr(dm, "SHA256", {"model.onnx": "0" * 64})
+    monkeypatch.setattr(dm.urllib.request, "urlretrieve", _fake_download(b"tampered"))
+
+    with pytest.raises(dm.ModelHashError) as err:
+        dm.fetch("https://example.invalid/model.onnx", tmp_path / "model.onnx")
+
+    message = str(err.value)
+    assert "model.onnx" in message and "0" * 64 in message
+    assert not (tmp_path / "model.onnx").exists()
+    assert not (tmp_path / "model.onnx.part").exists()
+
+
+def test_fetch_refuses_a_file_with_no_pinned_hash(tmp_path, monkeypatch):
+    dm = load_script()
+    import pytest
+
+    monkeypatch.setattr(dm, "SHA256", {})
+    monkeypatch.setattr(dm.urllib.request, "urlretrieve", _fake_download(b"x"))
+
+    with pytest.raises(dm.ModelHashError):
+        dm.fetch("https://example.invalid/other.onnx", tmp_path / "other.onnx")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_both_speaker_downloads_are_pinned():
+    dm = load_script()
+
+    assert set(dm.SHA256) == {dm.EMBEDDING, f"{dm.SEGMENTATION}.tar.bz2"}
+    assert all(len(h) == 64 and int(h, 16) >= 0 for h in dm.SHA256.values())
+
+
+def test_cli_reports_a_hash_mismatch_and_exits_nonzero(tmp_path, monkeypatch, capsys):
+    dm = load_script()
+    import pytest
+
+    def bad(*a, **k):
+        raise dm.ModelHashError("SHA-256 mismatch for x")
+
+    monkeypatch.setattr(dm, "main", bad)
+    with pytest.raises(SystemExit) as exit_info:
+        dm.cli(["--dest", str(tmp_path), "--no-whisper"])
+    assert exit_info.value.code != 0
+    assert "SHA-256 mismatch for x" in capsys.readouterr().err

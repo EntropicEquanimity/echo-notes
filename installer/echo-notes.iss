@@ -35,7 +35,7 @@ OutputBaseFilename=EchoNotes-Setup
 ; politely, so "force" ends it when the polite request is ignored. Do not restart it afterwards.
 CloseApplications=force
 RestartApplications=no
-; The speech model (about 1.5 GB) downloads on first launch into the Hugging Face cache. Inno adds
+; The speech model (about 1.6 GB) downloads on first launch into the Hugging Face cache. Inno adds
 ; this to the size of the files it copies (about 2.3 GB), so the space it asks for is about 4 GB.
 ExtraDiskSpaceRequired=1700000000
 Compression=lzma2/ultra64
@@ -51,9 +51,23 @@ Source: "build\runtime\*"; DestDir: "{app}\runtime"; Flags: ignoreversion recurs
 ; The user's own files are excluded so an upgrade can never replace them (the staged app has none
 ; of them anyway). start_echo_notes.bat is a developer launcher that needs a .venv: not shipped.
 Source: "build\app\*"; DestDir: "{app}\app"; Excludes: "\config.json,\speakers.json,\echo_notes.log,\models,\start_echo_notes.bat"; Flags: ignoreversion recursesubdirs createallsubdirs
-; The bundled speaker models go in only when missing, and stay after uninstall with the rest of
-; models\ (the user's model folder).
-Source: "build\app\models\*"; DestDir: "{app}\app\models"; Flags: onlyifdoesntexist uninsneveruninstall recursesubdirs createallsubdirs
+; The two bundled speaker models (public files, SHA-256-checked by scripts\download_models.py at
+; build time) are listed by name, so an upgrade replaces exactly these with the new release's copies
+; and never touches anything else in models\ (Inno only writes the files listed here and never
+; deletes unlisted ones). They stay after uninstall with the rest of models\ (the user's folder).
+; config.json and speakers.json are never in this list (see the Excludes above).
+Source: "build\app\models\3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"; DestDir: "{app}\app\models"; Flags: ignoreversion uninsneveruninstall
+Source: "build\app\models\sherpa-onnx-pyannote-segmentation-3-0\*"; DestDir: "{app}\app\models\sherpa-onnx-pyannote-segmentation-3-0"; Flags: ignoreversion uninsneveruninstall recursesubdirs createallsubdirs
+
+[InstallDelete]
+; Before copying, an upgrade removes the program folders it replaces, so files dropped from a newer
+; release (old packages, duplicate dist-info, removed modules) do not linger. These folders hold
+; only shipped code: config.json, echo_notes.log and models\ sit beside them in {app}\app and are
+; not touched, and nothing outside {app} is.
+Type: filesandordirs; Name: "{app}\runtime"
+Type: filesandordirs; Name: "{app}\app\backend"
+Type: filesandordirs; Name: "{app}\app\frontend"
+Type: filesandordirs; Name: "{app}\app\scripts"
 
 [Icons]
 Name: "{autoprograms}\Echo Notes"; Filename: "{app}\runtime\pythonw.exe"; Parameters: "launch.py"; WorkingDir: "{app}\app"; IconFilename: "{app}\app\echo_notes.ico"

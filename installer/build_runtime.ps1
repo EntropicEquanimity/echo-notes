@@ -5,7 +5,8 @@
 .DESCRIPTION
   Downloads the python.org embeddable Python 3.14.2 (amd64), checks its SHA-256, unzips it to
   <Out>\runtime, points its ._pth file at Lib\site-packages and ..\app, and installs
-  requirements.txt into <Out>\runtime\Lib\site-packages with the host Python 3.14's pip. Packages
+  requirements.txt into <Out>\runtime\Lib\site-packages with the host Python 3.14's pip, pinned to
+  the tested versions in installer\constraints.txt. Packages
   must live there because backend\transcriber.py looks for the CUDA DLLs under
   sys.prefix\Lib\site-packages\nvidia, and sys.prefix of the embeddable Python is runtime\.
 
@@ -32,6 +33,9 @@ $ZipSha256 = "f05e28d161c6b15af64a7cb7f08b4a22b3a6b03eee71baee24ea557b3bdd5798"
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $Requirements = Join-Path $RepoRoot "requirements.txt"
+# Exact versions the test suite passed with; see its header for how to regenerate it
+$Constraints = Join-Path $PSScriptRoot "constraints.txt"
+if (-not (Test-Path $Constraints)) { throw "Missing $Constraints" }
 
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
@@ -100,7 +104,7 @@ $oldTmp = $env:TMP; $oldTemp = $env:TEMP
 $env:TMP = $tmp; $env:TEMP = $tmp
 try {
     & $py -m pip install --disable-pip-version-check --no-cache-dir --no-compile `
-        --no-warn-script-location --target $SitePackages -r $Requirements
+        --no-warn-script-location --target $SitePackages -r $Requirements -c $Constraints
     if ($LASTEXITCODE -ne 0) { throw "pip install failed ($LASTEXITCODE)" }
 }
 finally {

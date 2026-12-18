@@ -47,7 +47,10 @@ foreach ($name in $drop) {
     if (Test-Path $path) { Remove-Item -Recurse -Force $path }
 }
 
-# 3. Speaker models, fetched with the runtime's own Python (the Whisper model comes on first launch)
+# 3. Speaker models, fetched with the runtime's own Python (the Whisper model comes on first launch).
+#    download_models.py checks each download against its pinned SHA-256 and fails on a mismatch,
+#    so nothing unchecked is staged. Files copied with -SpeakerModelsFrom are taken as they are
+#    (a developer shortcut; build.ps1 never passes it).
 $models = Join-Path $App "models"
 if ($SpeakerModelsFrom) {
     New-Item -ItemType Directory -Force -Path $models | Out-Null

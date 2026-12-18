@@ -385,6 +385,15 @@ function formatMB(bytes) {
   return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`;
 }
 
+// The failure banner: the reason from the server (first line, cut short), then what to check
+function downloadErrorText(error) {
+  let reason = String(error || "").split("\n")[0].trim().replace(/\.+$/, "");
+  if (!reason) reason = "unknown error";
+  if (reason.length > 120) reason = reason.slice(0, 119) + "\u2026";
+  return `Could not download the speech model: ${reason}. ` +
+    "Check your internet connection and free disk space, then try again.";
+}
+
 // First launch: the speech model downloads once; show how far it is, or why it failed.
 function renderWhisperDownload(w) {
   const banner = $("whisper-banner");
@@ -402,8 +411,7 @@ function renderWhisperDownload(w) {
       ? `Downloading the speech model (one time only): ${formatMB(dl.done_bytes)} of ${formatMB(total)} (${percent}%)`
       : "Downloading the speech model (one time only)...";
   } else if (failed) {
-    $("whisper-banner-text").textContent =
-      "Could not download the speech model. Check your internet connection.";
+    $("whisper-banner-text").textContent = downloadErrorText(dl.error);
   }
   return downloading ? "downloading" : failed ? "failed" : "";
 }
