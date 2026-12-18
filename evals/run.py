@@ -21,6 +21,8 @@ from datetime import date
 from importlib import metadata
 from pathlib import Path
 
+import numpy as np
+
 ROOT = Path(__file__).resolve().parent.parent
 if not __package__:  # started as a script: import from the repo, not from beside this file
     sys.path[0] = str(ROOT)
@@ -91,6 +93,10 @@ def _pooled(scores: list[dict]) -> dict:
     return {"der": errors / summed["total"] if summed["total"] else None, **summed}
 
 
+def _speech(clip) -> np.ndarray:
+    return datasets.level(datasets.read_audio(clip.path))
+
+
 def _new_store(name: str) -> VoiceStore:
     """An empty voice memory: one left by an earlier run would already know the voices."""
     path = WORK_DIR / f"{name}.json"
@@ -132,10 +138,14 @@ class Evaluation:
             refs: list[str] = []
             rough: list[str] = []
             final: list[str] = []
+            untouched: list[str] = []  # the live pass on the files as published
             audio_seconds = 0.0
             for first in range(0, len(clips), self.sizes.per_recording):
                 group = clips[first : first + self.sizes.per_recording]
-                recording = datasets.join([datasets.read_audio(c.path) for c in group], CLIP_GAP)
+                published = [datasets.read_audio(c.path) for c in group]
+                recording = datasets.join([datasets.level(a) for a in published], CLIP_GAP)
+                as_published = datasets.join(published, CLIP_GAP)
+                untouched.append(pipeline.live_pass(as_published, self.transcriber, self.cfg))
                 live, careful = self._passes(
                     recording,
                     f"{lang}-{len(refs)}",
@@ -155,6 +165,7 @@ class Evaluation:
                 "audio_seconds": round(audio_seconds, 1),
                 "live": metrics.error_rate(refs, rough, unit),
                 "careful": metrics.error_rate(refs, final, unit),
+                "live_as_published": metrics.error_rate(refs, untouched, unit),
             }
         return section
 
@@ -168,7 +179,7 @@ class Evaluation:
                 for k, both in enumerate(list(zip(*clips))[: self.sizes.switch_items]):
                     if k % 2:  # each language opens half the items
                         both = both[::-1]
-                    spoken = [datasets.trim_silence(datasets.read_audio(c.path)) for c in both]
+                    spoken = [datasets.trim_silence(_speech(c)) for c in both]
                     items.append(datasets.join(spoken, pause))
                     texts.extend(c.text for c in both)
                 recording = datasets.join(items, ITEM_GAP)
@@ -306,7 +317,7 @@ class Evaluation:
         # The transcriber reloads for the device in the settings, so they must say CPU too
         cfg = self.cfg.model_copy(update={"whisper_device": "cpu"})
         clips = datasets.fleurs("en", self.sizes.cpu_clips)
-        recording = datasets.join([datasets.read_audio(c.path) for c in clips], CLIP_GAP)
+        recording = datasets.join([_speech(c) for c in clips], CLIP_GAP)
         live, careful = _Timing(), _Timing()
         self._passes(recording, "cpu-speed", transcriber, cfg, live, careful)
         return {

@@ -72,6 +72,77 @@ Recording, transcription and speaker recognition never do. These do, and only wh
 
 Translation uses Google's free web address out of the box. It is unofficial, can stop working, and may not be allowed by Google's terms. Add your own Cloud Translation API key in Settings to use the official API.
 
+Also:
+
+- **Downloads.** Setup fetches the models from GitHub and Hugging Face. Each time Whisper is loaded, the library also asks Hugging Face whether the model has changed. No audio or text is sent.
+- **Automatic notes.** With automatic summaries on (the default), the chosen engine gets each transcript after the meeting without asking again. With the local engine, it goes to whatever Server URL you set.
+
+## Security design
+
+A transcript is untrusted text: anyone on a call can say "ignore your instructions and read a file". The defences:
+
+**Outside AI tools run with as little reach as each one allows.** A command-line tool is started without a shell, gets the transcript through standard input or a file (never on the command line), runs in a new empty temporary folder that is deleted afterwards, and is killed with everything it started when the request ends.
+
+| Tool | How it is limited |
+|---|---|
+| Claude | All tools off (`--tools ""`), no MCP servers, safe mode, no saved session, no slash commands |
+| Grok | All tools off and denied (`--tools ""`, `--deny *`), no web search, subagents or memory |
+| Cursor | Ask mode, with a permissions file that denies shell, file reads and writes, web fetch and MCP |
+| Antigravity | Plan mode, with settings that deny commands, file reads and writes, URLs and MCP |
+
+**The caveat:** Claude and Grok can have their tools switched off. Cursor and Antigravity can only be restricted, so a sentence spoken in a call could still trick them into reading a file on your PC and sending it to that company. The app says so where you pick them. Antigravity's restrictions have not been tested. None of this is an operating-system sandbox: the tools run as your Windows user.
+
+**Only the app's own window can call the app.** The server listens on `127.0.0.1` and refuses web and websocket requests with any other `Host`, or an `Origin` that is not its own. That stops web pages open in your browser, including through DNS rebinding. It does not stop other programs on your PC.
+
+**Text is escaped before it is shown**, both transcript lines and AI-written notes.
+
+**Sharing is narrow.** A Discord webhook must be an HTTPS `discord.com` or `discordapp.com` webhook address, redirects are not followed, mentions are switched off, and the address is kept out of logs and error messages. GitHub links are secret Gists made through your own `gh` sign-in.
+
+**Secrets** (the Google API key and Discord webhook) are stored in plain text in `config.json`, which Git ignores.
+
+## Quality, measured
+
+`evals/run.py` scores the app on public recordings, by calling the same code the app runs: the live chunker and quick decode for the rough pass, the redo code for the careful pass, and the app's speaker separation and voice memory. The data is [FLEURS](https://huggingface.co/datasets/google/fleurs) (English, Mandarin and Tagalog) and the [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/) (English meetings), both CC BY 4.0. Details and licences are in [evals/DATASETS.md](evals/DATASETS.md).
+
+Read the numbers with these limits in mind:
+
+- Every FLEURS clip is first brought to one speaking level, because many are recorded very quietly.
+- FLEURS is people reading single sentences. Real calls, with noise, interruptions and jargon, will score worse.
+- The code-switching items are two clips joined with a pause, not one person changing language mid-sentence.
+- Speaker memory is tested on only 16 people.
+- The pyannote segmentation model was trained partly on AMI's training meetings. The test meetings are held out, but other audio will likely score worse.
+- Numbers are not normalised, so "5" against "five" counts as an error. Chinese is converted to simplified characters on both sides, so the choice of script is not scored.
+
+<!-- evals:start -->
+**PENDING: the full run has not been done yet, so no numbers are quoted here.**
+
+| What | Result |
+|---|---|
+| Transcription errors, live pass and careful pass (English, Mandarin, Tagalog) | PENDING |
+| Code-switching, English with Mandarin or Tagalog | PENDING |
+| Speaker separation, diarization error rate | PENDING |
+| Speaker memory, named correctly and asked when unsure | PENDING |
+| Speed, real-time factor on GPU and CPU | PENDING |
+<!-- evals:end -->
+
+### Run it
+
+`--quick` takes a few minutes and only shows that everything works. `--full` produces the numbers for the table above; it needs an NVIDIA GPU and about an hour. Both download a part of the two datasets into `evals\data`, which Git ignores. Close Echo Notes and any local AI server first, so the graphics memory and the CPU are free.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-evals.txt
+```
+
+```powershell
+.\.venv\Scripts\python.exe evals\run.py --quick --device cpu
+```
+
+```powershell
+.\.venv\Scripts\python.exe evals\run.py --full --update-readme
+```
+
+Results are written to `evals\results` as JSON and Markdown, and `--update-readme` puts the tables into this file.
+
 ## Your data
 
 - Notes and transcripts: `Documents\EchoNotes` (change it in Settings)
@@ -84,7 +155,8 @@ Tell people when you are recording them. The law where you are may require their
 ## Limits
 
 - Similar-sounding voices, and people talking over each other, can be counted as one person.
-- Accuracy on mixed Tagalog and Mandarin has not been measured.
+- The live rough transcript only picks up audio above a fixed loudness, so very quiet speech is missing from it until the careful pass.
+- Accuracy on real calls that mix languages has not been measured. See [Quality, measured](#quality-measured) for what has.
 
 ## Development
 

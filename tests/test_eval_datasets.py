@@ -235,3 +235,19 @@ def test_an_existing_download_is_kept(tmp_path, monkeypatch):
     _offline(monkeypatch)
 
     assert datasets.download("https://example.invalid/a", tmp_path / "a.bin").read_bytes() == b"old"
+
+
+def test_level_brings_quiet_and_loud_speech_to_the_same_loudness():
+    tone = np.sin(np.linspace(0, 2000, 16000)).astype(np.float32)
+    silence = np.zeros(16000, dtype=np.float32)
+    for amplitude in (0.004, 0.5):
+        out = datasets.level(np.concatenate([tone * amplitude, silence]))
+        assert np.sqrt(np.mean(out[:16000] ** 2)) == pytest.approx(0.05, rel=0.05)
+        assert not out[16000:].any()
+
+
+def test_level_never_clips_and_leaves_silence_alone():
+    spike = np.full(16000, 0.001, dtype=np.float32)
+    spike[0] = 0.5
+    assert np.abs(datasets.level(spike)).max() <= 0.99 + 1e-6
+    assert not datasets.level(np.zeros(16000, dtype=np.float32)).any()

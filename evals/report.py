@@ -51,6 +51,7 @@ def _transcription(section: dict) -> list[str]:
             _MEASURES[row["unit"]],
             _percent(row["live"]["rate"]),
             _percent(row["careful"]["rate"]),
+            _percent(row["live_as_published"]["rate"]),
             f"{row['clips']} clips in {row['recordings']} recordings, {_minutes(row['audio_seconds'])}",
         ]
         for lang, row in section.items()
@@ -59,8 +60,13 @@ def _transcription(section: dict) -> list[str]:
         "### Transcription errors (FLEURS test split)",
         "Lower is better. The live pass is the rough transcript shown during a meeting; the careful "
         "pass redoes it from the saved audio afterwards. Single sentences are joined into "
-        "recordings with silence between them.",
-        _table(["Language", "Measure", "Live pass", "Careful pass", "Sample"], rows),
+        "recordings with silence between them, after each is brought to one speaking level (-26 dBFS). "
+        "The last measured column repeats the live pass on the files as published: many are very "
+        "quiet, and the live pass only hears audio above a fixed loudness.",
+        _table(
+            ["Language", "Measure", "Live pass", "Careful pass", "Live pass, as published", "Sample"],
+            rows,
+        ),
     ]
 
 

@@ -162,7 +162,7 @@ def label_meeting(audio, turns, transcriber, speakers, store) -> tuple[list[Segm
 | CPU speed sample | the English recording | first 10 English clips, on `cpu` |
 
 **Sections:**
-1. *Transcription*: per language build recordings, run `live_pass` and `careful_pass`, score corpus level: `en`/`tl` unit `word`, `zh` unit `char`.
+1. *Transcription*: bring every clip to one speaking level (`datasets.level`, -26 dBFS; FLEURS volume varies too much to score otherwise), and also run `live_pass` on the files as published. Per language build recordings, run `live_pass` and `careful_pass`, score corpus level: `en`/`tl` unit `word`, `zh` unit `char`.
 2. *Code-switching*: item k = `trim_silence(english clip)`, gap, `trim_silence(other clip)`, order swapped on odd k. One recording per (pair, pause), items 3 s apart. Unit `mixed`. Uses clips from the transcription section.
 3. *Diarization*: per meeting `diarize` once through `IsolatedSpeakers`; DER for those turns and for `fit_to_count(audio, turns, speakers.embed, true_count)` ("Redo Speakers"), each with (`collar=0`, overlap scored) and (`collar=0.25`, `skip_overlap=True`). Overall = summed errors / summed totals. Also speakers found vs true.
 4. *Speaker memory*: per series enrol from meeting `a`: `label_meeting` with an empty store, `main_labels` against the reference, `store.remember(ref_id, voices[label])` as naming a voice in the app does. Store A holds all enrolled people; per series store B holds everyone except that series. Test on meeting `b` (and `c`, `d` with `--meetings all`): known trials against A, unknown trials against B; `memory_outcome` + `tally`. Count `not_enrolled` separately. Turns are reused from section 3.

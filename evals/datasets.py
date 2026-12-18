@@ -33,6 +33,7 @@ AMI_RTTM_URL = (
     "2509d8933721023fab4def2618aabd5c28eb82e9/only_words/rttms/test"
 )
 SAMPLE_RATE = 16000
+SPEECH_RMS = 0.05  # about -26 dBFS, an ordinary speaking level
 _BLOCK = 1 << 20
 _NETWORK_ERRORS = (
     urllib.error.URLError,
@@ -189,6 +190,19 @@ def write_wav(path: Path, audio: np.ndarray) -> None:
         wav.setsampwidth(2)
         wav.setframerate(SAMPLE_RATE)
         wav.writeframes(np.clip(audio * 32767.0, -32768, 32767).astype(np.int16).tobytes())
+
+
+def level(audio: np.ndarray, target: float = SPEECH_RMS) -> np.ndarray:
+    """Bring speech to one loudness. FLEURS files differ by tens of decibels, and the app's live
+    pass ignores anything under a fixed loudness, so a quiet file would test nothing but that."""
+    frame = SAMPLE_RATE // 50  # 20 ms
+    frames = audio[: len(audio) // frame * frame].reshape(-1, frame)
+    if not len(frames) or not frames.any():
+        return audio
+    rms = np.sqrt(np.mean(np.square(frames), axis=1))
+    speech = rms[rms >= rms.max() * 0.1]  # pauses must not count towards the loudness
+    gain = min(target / np.sqrt(np.mean(np.square(speech))), 0.99 / np.abs(audio).max())
+    return (audio * gain).astype(np.float32)
 
 
 def join(clips: list[np.ndarray], gap_seconds: float) -> np.ndarray:

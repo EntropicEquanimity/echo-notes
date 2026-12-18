@@ -59,6 +59,7 @@ def _results(mode="full", complete=True):
                     "audio_seconds": 972.0,
                     "live": _rate(0.123),
                     "careful": _rate(0.081),
+                    "live_as_published": _rate(0.6),
                 }
             },
             "codeswitch": [
@@ -69,6 +70,7 @@ def _results(mode="full", complete=True):
                     "audio_seconds": 312.0,
                     "live": _rate(0.4),
                     "careful": _rate(0.25),
+                    "live_as_published": _rate(0.7),
                 }
             ],
             "diarization": {
