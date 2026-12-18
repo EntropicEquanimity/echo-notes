@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import http.client
+import itertools
 import json
 import ssl
 import tarfile
@@ -57,7 +58,7 @@ def _open(url: str):
 
 def _retry(name: str, action: Callable[[], T], attempts: int) -> T:
     """The AMI mirror often answers 503 for a while, so wait it out. A 4xx will not change."""
-    for attempt in range(1, attempts + 1):
+    for attempt in itertools.count(1):
         try:
             return action()
         except _NETWORK_ERRORS as exc:
@@ -67,7 +68,6 @@ def _retry(name: str, action: Callable[[], T], attempts: int) -> T:
             wait = min(60, 2**attempt)
             print(f"  {name}: {exc}; retrying in {wait} s", flush=True)
             time.sleep(wait)
-    raise ValueError("attempts must be at least 1")
 
 
 def download(url: str, dest: Path, attempts: int = 30) -> Path:
