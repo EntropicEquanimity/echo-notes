@@ -182,6 +182,7 @@ class WhisperTranscriber:
         """
         with self._lock:
             if model_download.is_cached(model_name):
+                self._download.error = None  # an old failure no longer applies
                 return model_name
             logger.info("Whisper '%s' is not on this PC yet, downloading it...", model_name)
             return model_download.download(model_name, self._download)

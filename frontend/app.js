@@ -1305,10 +1305,14 @@ async function init() {
   await Promise.all([loadDevices(), loadMeetings(), refreshHealth()]);
   connectWebSocket();
   setInterval(refreshHealth, 15000);
-  // Poll faster while the speech model downloads so the numbers move
+  // Poll every second while the speech model downloads so the numbers move, and for the
+  // first 10 seconds after page load so a download that starts at launch shows up at once
+  const pageLoaded = Date.now();
   setInterval(() => {
-    if (!$("whisper-banner").classList.contains("hidden")) refreshHealth();
-  }, 1500);
+    if (!$("whisper-banner").classList.contains("hidden") || Date.now() - pageLoaded < 10000) {
+      refreshHealth();
+    }
+  }, 1000);
   $("whisper-retry-btn").addEventListener("click", async () => {
     $("whisper-retry-btn").disabled = true;
     try {

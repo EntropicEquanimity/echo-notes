@@ -24,7 +24,7 @@ _ALLOW_PATTERNS = [
     "vocabulary.*",
 ]
 # A model folder missing either of these is a half download, not something to load.
-_REQUIRED_FILES = ("model.bin", "config.json")
+_REQUIRED_FILES = ("model.bin", "config.json", "tokenizer.json")
 
 _lock = threading.Lock()
 _sink = None

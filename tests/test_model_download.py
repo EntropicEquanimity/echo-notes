@@ -17,6 +17,7 @@ def _model_folder(tmp_path):
     folder.mkdir()
     (folder / "model.bin").write_bytes(b"x")
     (folder / "config.json").write_text("{}")
+    (folder / "tokenizer.json").write_text("{}")
     return str(folder)
 
 
@@ -50,6 +51,18 @@ def test_is_cached_false_for_half_downloaded_folder(monkeypatch, tmp_path):
     folder = tmp_path / "snapshot"
     folder.mkdir()
     (folder / "config.json").write_text("{}")  # model.bin never finished
+    monkeypatch.setattr(
+        faster_whisper.utils, "download_model", lambda *a, **k: str(folder)
+    )
+    assert model_download.is_cached("large-v3-turbo") is False
+
+
+def test_is_cached_false_without_tokenizer(monkeypatch, tmp_path):
+    # files download in parallel, so an interrupted run can leave these two without the tokenizer
+    folder = tmp_path / "snapshot"
+    folder.mkdir()
+    (folder / "model.bin").write_bytes(b"x")
+    (folder / "config.json").write_text("{}")
     monkeypatch.setattr(
         faster_whisper.utils, "download_model", lambda *a, **k: str(folder)
     )
@@ -240,3 +253,10 @@ def test_startup_download_swallows_failures(monkeypatch):
 
     monkeypatch.setattr(main.state.transcriber, "ensure_downloaded", offline)
     main._download_speech_model()  # must not raise
+
+
+def test_ensure_downloaded_clears_a_stale_error_when_cached(monkeypatch, transcriber):
+    transcriber._download.error = "offline"
+    monkeypatch.setattr(model_download, "is_cached", lambda name: True)
+    assert transcriber.ensure_downloaded("large-v3-turbo") == "large-v3-turbo"
+    assert transcriber.status["download"]["error"] is None
