@@ -93,19 +93,54 @@ def test_scan_checks_common_words_and_emails_in_app_only(tmp_path):
     assert any("app/notes.py" in p for p in cs.scan(root))
 
 
-def test_scan_flags_user_paths_in_runtime_except_allowed_text(tmp_path, monkeypatch):
+def runtime_file(root: Path, relative: str, text: str) -> Path:
+    path = root / "runtime" / "Lib" / "site-packages" / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        "C:\\Users\\joshu\\x",  # plain backslashes
+        "C:/Users/joshu/x",  # forward slashes
+        "C:\\\\Users\\\\joshu\\\\x",  # escaped backslashes, as in a Python or JSON string
+        "c:\\users\\JOSHU\\x",  # any case
+        "D:\\Users\\someone\\x",  # any drive
+    ],
+)
+def test_scan_flags_every_spelling_of_a_user_path_in_runtime(tmp_path, spelling):
     cs = load_script()
     root = clean_tree(tmp_path)
-    package = root / "runtime" / "Lib" / "site-packages" / "pkg"
-    package.mkdir(parents=True)
-    built = package / "config.py"
-    built.write_text('PATH = r"C:\\Users\\runneradmin\\tmp"\n', encoding="utf-8")
-    assert any("pkg/config.py" in p for p in cs.scan(root))
-    monkeypatch.setitem(
-        cs.ALLOWED_TEXT,
-        "runtime/Lib/site-packages/pkg/config.py",
-        ("C:\\Users\\runneradmin\\", "build machine path"),
-    )
+    runtime_file(root, "pkg/built.py", f'PATH = "{spelling}"\n')
+    problems = cs.scan(root)
+    assert any("pkg/built.py" in p for p in problems), problems
+
+
+def test_scan_allows_upstream_build_and_doc_user_paths_in_runtime(tmp_path):
+    """The user-folder names upstream packages really ship (seen in the built runtime)."""
+    cs = load_script()
+    root = clean_tree(tmp_path)
+    runtime_file(root, "numpy/__config__.py",
+                 'a = r"C:\\Users\\runneradmin\\AppData"\nb = "C:/Users/runneradmin/AppData"\n')
+    runtime_file(root, "numpy-2.5.5.dist-info/DELVEWHEEL", "C:\\\\Users\\\\runneradmin\\\\x\n")
+    runtime_file(root, "av-19.1.0.dist-info/DELVEWHEEL", "C:\\\\Users\\\\RUNNER~1\\\\x\n")
+    runtime_file(root, "watchfiles/filters.py", "e.g. 'C:\\\\Users\\\\user\\\\code'\n")
+    runtime_file(root, "click/utils.py", "``C:\\Users\\<user>\\AppData\\Roaming\\Foo Bar``\n")
     assert cs.scan(root) == []
-    built.write_text('A = r"C:\\Users\\runneradmin\\x"\nB = r"C:\\Users\\someone"\n', encoding="utf-8")
-    assert any("pkg/config.py" in p for p in cs.scan(root))
+
+
+def test_scan_allowed_user_names_do_not_hide_another_user_in_the_same_file(tmp_path):
+    cs = load_script()
+    root = clean_tree(tmp_path)
+    runtime_file(root, "numpy/__config__.py",
+                 'a = "C:/Users/runneradmin/x"\nb = "C:/Users/joshu/x"\n')
+    assert any("numpy/__config__.py" in p for p in cs.scan(root))
+
+
+def test_scan_flags_upstream_user_names_in_app(tmp_path):
+    cs = load_script()
+    root = clean_tree(tmp_path)
+    (root / "app" / "ci.py").write_text('P = "C:/Users/runneradmin/x"\n', encoding="utf-8")
+    assert any("app/ci.py" in p for p in cs.scan(root))

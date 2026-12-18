@@ -7,13 +7,14 @@ Python plus third-party packages from PyPI). The forbidden file and folder names
 Text rules apply to both unless marked `app_only`. Third-party packages are full of author
 credits ("Joshua ...", "...@gmail.com") and ordinary words ("entropy" in numpy), so those rules
 are checked in `app\\` only. In `runtime\\` the text that would betray a leak from the build
-machine is still checked everywhere: a user-profile path (which also covers the owner's user
-name in a path) and a webhook address. A known, harmless hit in third-party code goes in
-ALLOWED_TEXT: one exact file and the exact text to ignore there, with the reason; any other
-occurrence in that file is still reported.
+machine is still checked everywhere: a webhook address, and a user-profile path in any spelling
+(see USER_PATH). In `runtime\\` a user-profile path is fine only when its user folder is one of
+UPSTREAM_USERS, the names upstream packages' own build machines and docs really use; anything
+else in the same file is still reported. In `app\\` every user-profile path is reported.
 """
 from __future__ import annotations
 
+import re
 import sys
 from fnmatch import fnmatch
 from pathlib import Path
@@ -34,19 +35,21 @@ TEXT_RULES = (
     TextRule("joshu", app_only=True),
     TextRule("entropy", app_only=True),
     TextRule("@gmail.com", app_only=True),
-    TextRule("C:\\Users\\"),
 )
 
-# Path relative to the staging root (forward slashes) -> (exact text to ignore there, why).
-ALLOWED_TEXT: dict[str, tuple[str, str]] = {
-    "runtime/Lib/site-packages/numpy/__config__.py": (
-        "C:\\Users\\runneradmin\\",
-        "numpy's record of its own build: the GitHub Actions runner's temp folder",
-    ),
-    "runtime/Lib/site-packages/click/utils.py": (
-        "C:\\Users\\<user>\\",
-        "docstring example of where Windows keeps app data",
-    ),
+# A Windows user-profile path in any spelling: any drive, any case, and single, doubled (escaped
+# in a Python or JSON string) or forward slashes, e.g. C:\Users\x, C:/Users/x, C:\\Users\\x.
+# Group 1 is the user folder name.
+USER_PATH = re.compile(rb"[a-z]:(?:\\\\|\\|/)+users(?:\\\\|\\|/)+([^\\/\"'\s`]*)", re.IGNORECASE)
+
+# User folder names allowed in runtime\ only (compared ignoring case); all but runner~1 were seen
+# in the 2026-12-18 build. Add a name only after checking the hit is upstream, with where it is.
+UPSTREAM_USERS: dict[str, str] = {
+    "runneradmin": "GitHub Actions Windows runner (numpy __config__.py, numpy/av DELVEWHEEL)",
+    "runner~1": "8.3 short name of runneradmin (not in the current build; same CI runner)",
+    "user": "placeholder in a watchfiles/filters.py docstring",
+    "<user>": "placeholder in a click/utils.py docstring",
+    "": "a bare C:\\Users\\ prefix names no one",
 }
 
 BINARY_SNIFF = 8192
@@ -92,15 +95,19 @@ def scan(root: Path) -> list[str]:
                 continue
             # Strict everywhere except under runtime\ (so scanning app\ alone stays strict)
             in_runtime = len(rel.parts) > 1 and rel.parts[0] == "runtime"
-            data = entry.read_bytes().lower()
-            allowed = ALLOWED_TEXT.get(rel.as_posix())
-            if allowed:
-                data = data.replace(allowed[0].lower().encode("utf-8"), b"")
+            raw = entry.read_bytes()
+            data = raw.lower()
             for rule, needle in rules:
                 if rule.app_only and in_runtime:
                     continue
                 if needle in data:
                     problems.append(f"forbidden text '{rule.pattern}' in {rel.as_posix()}")
+            for match in USER_PATH.finditer(raw):
+                name = match.group(1).decode("utf-8", "replace").lower()
+                if not (in_runtime and name in UPSTREAM_USERS):
+                    shown = match.group(0).decode("utf-8", "replace")
+                    problems.append(f"user-profile path '{shown}' in {rel.as_posix()}")
+                    break  # one finding per file
     return problems
 
 
