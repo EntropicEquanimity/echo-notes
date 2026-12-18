@@ -9,3 +9,5 @@ audio/
 speakers.json
 models/
 .worktrees/
+evals/data/
+evals/results/*-quick.*
