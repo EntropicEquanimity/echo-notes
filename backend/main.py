@@ -434,12 +434,22 @@ async def _watch_pages(idle: Optional[IdleShutdown] = None) -> None:
             return
 
 
+def _download_speech_model() -> None:
+    try:
+        state.transcriber.ensure_downloaded(state.settings.whisper_model)
+    except Exception:
+        pass  # the reason is in transcriber.status["download"]["error"], and Retry tries again
+
+
 @app.on_event("startup")
 async def on_startup() -> None:
     state.loop = asyncio.get_running_loop()
     state.start_llm_server()
     state.redo.resume_pending()
     _background_tasks.add(asyncio.create_task(_watch_pages()))
+    # First launch: fetch the speech model now, with progress in the window, instead of
+    # leaving the first recording to wait for it. A model already on this PC is not touched.
+    threading.Thread(target=_download_speech_model, name="whisper-download", daemon=True).start()
 
 
 @app.on_event("shutdown")

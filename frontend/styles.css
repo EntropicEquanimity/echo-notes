@@ -1298,6 +1298,21 @@ select:focus, .input-sm:focus {
   flex: 1;
 }
 
+/* SPEECH MODEL DOWNLOAD (first launch) */
+.whisper-banner {
+  flex-shrink: 0;
+}
+
+.whisper-banner-text {
+  flex: 1;
+}
+
+.whisper-banner.whisper-banner-error {
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(245, 158, 11, 0.35);
+  color: #fbbf24;
+}
+
 .speaker-btn {
   border: none;
   font-family: inherit;

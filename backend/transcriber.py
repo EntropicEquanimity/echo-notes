@@ -13,6 +13,9 @@ os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
 import numpy as np
 
+from . import model_download
+from .model_download import DownloadState
+
 logger = logging.getLogger("echo_notes.transcriber")
 
 # Common Whisper hallucinations on low-energy noise or trailing silence
@@ -147,6 +150,7 @@ class WhisperTranscriber:
         self._compute_type_used: str = ""
         self._loading: bool = False
         self._last_error: Optional[str] = None
+        self._download = DownloadState()
 
     @property
     def status(self) -> dict:
@@ -158,6 +162,7 @@ class WhisperTranscriber:
             "compute_type": self._compute_type_used,
             "cuda_available": self.is_cuda_available(),
             "error": self._last_error,
+            "download": self._download.snapshot(),
         }
 
     @staticmethod
@@ -168,6 +173,18 @@ class WhisperTranscriber:
             return ctranslate2.get_cuda_device_count() > 0
         except Exception:
             return False
+
+    def ensure_downloaded(self, model_name: str) -> str:
+        """Make sure the model is on this PC; returns what to hand to WhisperModel.
+
+        First launch: fetch the model ourselves so the UI can show progress. A model that is
+        already cached is loaded by name exactly as before.
+        """
+        with self._lock:
+            if model_download.is_cached(model_name):
+                return model_name
+            logger.info("Whisper '%s' is not on this PC yet, downloading it...", model_name)
+            return model_download.download(model_name, self._download)
 
     def ensure_loaded(self, model_name: str = "large-v3-turbo", device_pref: str = "auto") -> None:
         with self._lock:
@@ -184,6 +201,8 @@ class WhisperTranscriber:
             try:
                 from faster_whisper import WhisperModel
 
+                model_ref = self.ensure_downloaded(model_name)
+
                 use_cuda = False
                 if device_pref == "cuda":
                     use_cuda = self.is_cuda_available()
@@ -194,7 +213,7 @@ class WhisperTranscriber:
                     try:
                         logger.info("Loading Whisper '%s' on CUDA (int8_float16)...", model_name)
                         model = WhisperModel(
-                            model_name,
+                            model_ref,
                             device="cuda",
                             compute_type="int8_float16",
                         )
@@ -216,7 +235,7 @@ class WhisperTranscriber:
 
                 logger.info("Loading Whisper '%s' on CPU (int8)...", model_name)
                 model = WhisperModel(
-                    model_name,
+                    model_ref,
                     device="cpu",
                     compute_type="int8",
                 )
