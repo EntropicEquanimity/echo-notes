@@ -86,7 +86,7 @@ def test_scan_checks_common_words_and_emails_in_app_only(tmp_path):
     package = root / "runtime" / "Lib" / "site-packages" / "pkg"
     package.mkdir(parents=True)
     (package / "stats.py").write_text(
-        "# entropy of a distribution; author Joshua <someone@gmail.com>\n", encoding="utf-8"
+        "# entropy of a distribution; author Jane Doe <someone@gmail.com>\n", encoding="utf-8"
     )
     assert cs.scan(root) == []
     (root / "app" / "notes.py").write_text("# entropy\n", encoding="utf-8")

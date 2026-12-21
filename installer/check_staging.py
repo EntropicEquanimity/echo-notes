@@ -5,7 +5,7 @@ Usage: python installer/check_staging.py <staging dir>   (exit 1 and list proble
 The staging folder holds `app\\` (the repo's tracked files) and `runtime\\` (the embeddable
 Python plus third-party packages from PyPI). The forbidden file and folder names apply to both.
 Text rules apply to both unless marked `app_only`. Third-party packages are full of author
-credits ("Joshua ...", "...@gmail.com") and ordinary words ("entropy" in numpy), so those rules
+credits ("Jane Doe", "...@gmail.com") and ordinary words ("entropy" in numpy), so those rules
 are checked in `app\\` only. In `runtime\\` the text that would betray a leak from the build
 machine is still checked everywhere: a webhook address, and a user-profile path in any spelling
 (see USER_PATH). In `runtime\\` a user-profile path is fine only when its user folder is one of
